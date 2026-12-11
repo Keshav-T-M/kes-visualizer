@@ -1,0 +1,10 @@
+.vscode/**
+.git/**
+.gitignore
+.kes-mcp-audit.jsonl
+tests/**
+samples/**
+scripts/**
+*.vsix
+*.log
+**/*.kes.json

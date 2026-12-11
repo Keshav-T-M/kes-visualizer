@@ -4,6 +4,31 @@
   "description": "SQL-first database engineering workbench & ERD visualizer for .kes, SQL, and ORM schemas with Effective Permission Analysis, TS Drift, MCP Server & CI CLI",
   "version": "1.0.0",
   "publisher": "keshav-local",
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "galleryBanner": {
+    "color": "#0f172a",
+    "theme": "dark"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/YOUR_GITHUB_USER/kes-visualizer.git"
+  },
+  "keywords": [
+    "sql",
+    "erd",
+    "database",
+    "schema",
+    "postgresql",
+    "supabase",
+    "rls",
+    "mysql",
+    "sqlite",
+    "prisma",
+    "drizzle",
+    "migration",
+    "mcp"
+  ],
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -20,7 +45,9 @@
     "test": "node tests/run-tests.js && node tests/folderMerge.test.js",
     "bench": "node tests/benchmark.js",
     "cli": "node bin/kes-cli.js",
-    "mcp": "node bin/kes-mcp.js"
+    "mcp": "node bin/kes-mcp.js",
+    "icon": "node scripts/generate-icon.js",
+    "package": "npx @vscode/vsce package"
   },
   "contributes": {
     "languages": [
