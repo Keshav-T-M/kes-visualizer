@@ -13,7 +13,8 @@
   ],
   "main": "./extension.js",
   "scripts": {
-    "test": "node tests/run-tests.js"
+    "test": "node tests/run-tests.js",
+    "bench": "node tests/benchmark.js"
   },
   "contributes": {
     "languages": [

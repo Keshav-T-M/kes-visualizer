@@ -1,0 +1,424 @@
+/* === Theme Tokens (Auto-Synced to VS Code Light/Dark + Manual Override) === */
+:root {
+  --kes-bg: #0f172a;
+  --kes-surface: #1e293b;
+  --kes-surface-2: #334155;
+  --kes-border: #475569;
+  --kes-border-subtle: #334155;
+  --kes-text: #e2e8f0;
+  --kes-text-strong: #f8fafc;
+  --kes-muted: #94a3b8;
+  --kes-dot: #334155;
+  --kes-code-bg: #0f172a;
+  --kes-input-bg: #0f172a;
+  --kes-card-shadow: rgba(0, 0, 0, 0.45);
+}
+
+/* Auto-sync with VS Code active theme */
+body.kes-theme-auto.vscode-dark,
+body.kes-theme-auto.vscode-high-contrast {
+  --kes-bg: var(--vscode-editor-background, #0f172a);
+  --kes-surface: var(--vscode-sideBar-background, #1e293b);
+  --kes-surface-2: var(--vscode-editorWidget-background, #334155);
+  --kes-border: var(--vscode-panel-border, #475569);
+  --kes-border-subtle: var(--vscode-editorGroup-border, #334155);
+  --kes-text: var(--vscode-editor-foreground, #e2e8f0);
+  --kes-text-strong: var(--vscode-foreground, #f8fafc);
+  --kes-muted: var(--vscode-descriptionForeground, #94a3b8);
+  --kes-dot: rgba(148, 163, 184, 0.22);
+  --kes-code-bg: var(--vscode-editor-background, #0f172a);
+  --kes-input-bg: var(--vscode-input-background, #0f172a);
+}
+
+body.kes-theme-auto.vscode-light,
+body.kes-theme-light {
+  --kes-bg: var(--vscode-editor-background, #f8fafc);
+  --kes-surface: #ffffff;
+  --kes-surface-2: #e2e8f0;
+  --kes-border: #cbd5e1;
+  --kes-border-subtle: #e2e8f0;
+  --kes-text: #1e293b;
+  --kes-text-strong: #0f172a;
+  --kes-muted: #64748b;
+  --kes-dot: #cbd5e1;
+  --kes-code-bg: #f1f5f9;
+  --kes-input-bg: #ffffff;
+  --kes-card-shadow: rgba(15, 23, 42, 0.14);
+}
+
+body.kes-theme-light {
+  --kes-bg: #f8fafc;
+}
+
+/* Apply tokens cleanly across canvas, toolbar, cards, panels & modals */
+body {
+  background: var(--kes-bg);
+  color: var(--kes-text);
+}
+
+.toolbar {
+  background: var(--kes-surface);
+  border-bottom-color: var(--kes-border-subtle);
+}
+
+.stats,
+.col-type,
+.hint {
+  color: var(--kes-muted);
+}
+
+#viewport {
+  background-color: var(--kes-bg);
+  background-image: radial-gradient(var(--kes-dot) 1px, transparent 1px);
+}
+
+button,
+select {
+  background: var(--kes-surface-2);
+  color: var(--kes-text-strong);
+  border-color: var(--kes-border);
+}
+
+button:hover,
+select:hover {
+  filter: brightness(1.08);
+}
+
+button.primary,
+button.accent-btn,
+button.toggle-btn.active,
+button.toggle-btn.locked {
+  color: #ffffff;
+}
+
+input,
+textarea {
+  background: var(--kes-input-bg);
+  color: var(--kes-text-strong);
+  border-color: var(--kes-border);
+}
+
+.table-card {
+  background: var(--kes-surface);
+  border-color: var(--kes-border);
+  box-shadow: 0 10px 24px var(--kes-card-shadow);
+}
+
+.table-header {
+  background: var(--kes-surface-2);
+  color: var(--kes-text-strong);
+}
+
+.col-row {
+  border-top-color: var(--kes-border-subtle);
+}
+
+.side-panel,
+.modal-card {
+  background: var(--kes-surface);
+  border-color: var(--kes-border);
+  color: var(--kes-text);
+}
+
+.panel-header,
+.modal-actions {
+  border-color: var(--kes-border-subtle);
+}
+
+.modal-card pre,
+.picker-tree,
+.p4-behavior-tree,
+.p4-part-card,
+.p4-infer-card,
+.p3-hit-row,
+.p3-check-card,
+.p2-step,
+.diag-item,
+.layout-diff-row {
+  background: var(--kes-code-bg);
+  color: var(--kes-text);
+  border-color: var(--kes-border-subtle);
+}
+
+.tabs {
+  background: var(--kes-bg);
+  border-bottom-color: var(--kes-border-subtle);
+}
+
+.tab-btn {
+  background: var(--kes-surface);
+  color: var(--kes-muted);
+}
+
+#minimapWrap {
+  background: var(--kes-surface);
+  border-color: var(--kes-border);
+}
+
+body.kes-theme-light .schema-box {
+  background: rgba(148, 163, 184, 0.12);
+}
+
+body.kes-theme-light .schema-box-label {
+  background: #ffffff;
+}
+
+body.kes-theme-light .schema-pill {
+  background: rgba(15, 23, 42, 0.08);
+  color: #334155;
+}
+
+/* === Work Area Tab Bar === */
+.p5-workarea-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 12px;
+  background: var(--kes-bg);
+  border-bottom: 1px solid var(--kes-border-subtle);
+  flex-shrink: 0;
+  z-index: 18;
+}
+
+.p5-wa-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.p5-wa-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--kes-muted);
+  margin-right: 4px;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.p5-wa-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--kes-surface);
+  border: 1px solid var(--kes-border);
+  color: var(--kes-text);
+  cursor: pointer;
+}
+
+.p5-wa-tab.active {
+  background: #2563eb;
+  border-color: #3b82f6;
+  color: #ffffff;
+}
+
+.p5-wa-mini-btn {
+  background: transparent;
+  border: none;
+  padding: 0 2px;
+  font-size: 10px;
+  color: inherit;
+  opacity: 0.75;
+  cursor: pointer;
+}
+
+.p5-wa-mini-btn:hover {
+  opacity: 1;
+  background: transparent;
+}
+
+.p5-perf-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(20, 184, 166, 0.16);
+  border: 1px solid #14b8a6;
+  color: #2dd4bf;
+  white-space: nowrap;
+}
+
+body.kes-theme-light .p5-perf-pill {
+  color: #0f766e;
+}
+
+/* === Collapsible Schema Boxes === */
+.schema-box-label {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.p5-schema-collapse-btn {
+  pointer-events: auto;
+  background: transparent;
+  border: 1px solid currentColor;
+  color: inherit;
+  border-radius: 4px;
+  padding: 0 5px;
+  font-size: 10.5px;
+  font-weight: 800;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.p5-schema-collapse-btn:hover {
+  background: rgba(148, 163, 184, 0.25);
+}
+
+.p5-collapsed-schema-box {
+  position: absolute;
+  pointer-events: auto;
+  min-width: 220px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 2px dashed currentColor;
+  background: var(--kes-surface);
+  box-shadow: 0 10px 24px var(--kes-card-shadow);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  z-index: 4;
+  cursor: pointer;
+}
+
+.p5-collapsed-schema-title {
+  font-size: 12.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+}
+
+.p5-collapsed-schema-meta {
+  font-size: 11px;
+  color: var(--kes-muted);
+  margin-top: 2px;
+}
+
+/* === Visibility States: Work Areas, Collapsed Schemas, Compact Mode, Viewport Culling === */
+.table-card.p5-area-hidden,
+.table-card.p5-schema-hidden {
+  display: none !important;
+}
+
+.table-card.p5-culled {
+  visibility: hidden !important;
+  content-visibility: hidden;
+  pointer-events: none !important;
+}
+
+.col-row.p5-compact-hidden,
+.p4-part-footer.p5-compact-hidden {
+  display: none !important;
+}
+
+/* === Work Area Checklist Grid === */
+.p5-wa-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+  gap: 6px;
+  max-height: 36vh;
+  overflow-y: auto;
+  padding: 8px;
+  border: 1px solid var(--kes-border-subtle);
+  border-radius: 8px;
+  background: var(--kes-code-bg);
+}
+
+.p5-wa-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  padding: 3px 5px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.p5-wa-check:hover {
+  background: rgba(56, 189, 248, 0.12);
+}
+
+/* === Pillar 5C Ready: Card Resizing, Long Column Inspection & Drag-to-Connect Handles === */
+.col-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.col-row.p5-col-expanded .col-name {
+  white-space: normal;
+  word-break: break-all;
+}
+
+.p5-resize-handle {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  width: 7px;
+  height: 100%;
+  cursor: ew-resize;
+  z-index: 6;
+}
+
+.p5-resize-handle:hover {
+  background: rgba(56, 189, 248, 0.45);
+  border-radius: 0 8px 8px 0;
+}
+
+.p5-fk-port {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.5px solid #38bdf8;
+  background: var(--kes-surface);
+  flex-shrink: 0;
+  cursor: crosshair;
+  opacity: 0.45;
+  transition: opacity 0.12s ease, transform 0.12s ease, background 0.12s ease;
+}
+
+.col-row:hover .p5-fk-port,
+.p5-fk-port.active {
+  opacity: 1;
+  background: #38bdf8;
+  transform: scale(1.2);
+}
+
+.col-row.p5-drop-target {
+  background: rgba(56, 189, 248, 0.25) !important;
+  outline: 1.5px dashed #38bdf8;
+}
+
+.p5-col-actions {
+  display: none;
+  align-items: center;
+  gap: 2px;
+  margin-left: 4px;
+}
+
+.col-row:hover .p5-col-actions {
+  display: inline-flex;
+}
+
+.p5-col-btn {
+  background: transparent;
+  border: none;
+  padding: 0 3px;
+  font-size: 10.5px;
+  cursor: pointer;
+  color: var(--kes-muted);
+}
+
+.p5-col-btn:hover {
+  color: var(--kes-text-strong);
+  background: rgba(148, 163, 184, 0.2);
+}

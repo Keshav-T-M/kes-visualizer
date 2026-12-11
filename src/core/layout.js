@@ -13,12 +13,6 @@ function getSidecarPath(filePath) {
   return `${filePath}.kes.json`;
 }
 
-/**
- * Produces a deterministic, Git-friendly layout object:
- * - Sorted table keys & locked IDs
- * - Integer coordinates
- * - Deterministic note IDs (strips random timestamps)
- */
 function canonicalizeLayout(rawLayout) {
   const input = rawLayout && typeof rawLayout === "object" ? rawLayout : {};
 
@@ -29,9 +23,7 @@ function canonicalizeLayout(rawLayout) {
       .forEach((id) => {
         const coords = input.positions[id];
         if (Array.isArray(coords) && coords.length === 2) {
-          const x = Math.round(Number(coords[0]) || 0);
-          const y = Math.round(Number(coords[1]) || 0);
-          positions[id] = [x, y];
+          positions[id] = [Math.round(Number(coords[0]) || 0), Math.round(Number(coords[1]) || 0)];
         }
       });
   }
@@ -61,10 +53,55 @@ function canonicalizeLayout(rawLayout) {
         .map((n, idx) => ({ id: `note_${idx + 1}`, x: n.x, y: n.y, text: n.text }))
     : [];
 
+  // Pillar 5 persisted canvas preferences (only included when non-default for clean Git diffs)
+  const widths = {};
+  if (input.widths && typeof input.widths === "object") {
+    Object.keys(input.widths)
+      .sort()
+      .forEach((id) => {
+        const w = Math.round(Number(input.widths[id]) || 0);
+        if (w >= 220 && w <= 760) widths[id] = w;
+      });
+  }
+
+  const workAreas = {};
+  if (input.workAreas && typeof input.workAreas === "object") {
+    Object.keys(input.workAreas)
+      .sort()
+      .forEach((areaName) => {
+        const cleanName = String(areaName || "").trim();
+        if (!cleanName || cleanName === "All") return;
+        const list = Array.isArray(input.workAreas[areaName])
+          ? Array.from(new Set(input.workAreas[areaName].map(String))).sort()
+          : [];
+        if (list.length) workAreas[cleanName] = list;
+      });
+  }
+
+  const collapsedSchemas = Array.isArray(input.collapsedSchemas)
+    ? Array.from(new Set(input.collapsedSchemas.map(String))).sort()
+    : [];
+
   const out = { v: LAYOUT_VERSION, positions };
   if (locked.length) out.locked = locked;
   if (Object.keys(colors).length) out.colors = colors;
   if (notes.length) out.notes = notes;
+  if (Object.keys(widths).length) out.widths = widths;
+  if (Object.keys(workAreas).length) out.workAreas = workAreas;
+  if (input.activeWorkArea && input.activeWorkArea !== "All" && workAreas[input.activeWorkArea]) {
+    out.activeWorkArea = String(input.activeWorkArea);
+  }
+  if (collapsedSchemas.length) out.collapsedSchemas = collapsedSchemas;
+  if (input.compactMode === "keys" || input.compactMode === "headers") {
+    out.compactMode = input.compactMode;
+  }
+  if (input.routing === "orthogonal") {
+    out.routing = "orthogonal";
+  }
+  if (input.theme === "dark" || input.theme === "light") {
+    out.theme = input.theme;
+  }
+
   return out;
 }
 
@@ -89,7 +126,6 @@ function recoverLayout(rawText) {
   try {
     return { found: true, valid: true, recovered: canonicalizeLayout(JSON.parse(rawJson)) };
   } catch (err) {
-    // Attempt basic recovery: strip trailing semicolons/commas
     const cleaned = rawJson.replace(/;+\s*$/, "").replace(/,\s*([}\]])/g, "$1");
     try {
       return {
@@ -143,6 +179,8 @@ function computeLayoutDiff(oldRaw, newRaw) {
   const newLocked = new Set(newL.locked || []);
   const oldColors = oldL.colors || {};
   const newColors = newL.colors || {};
+  const oldWidths = oldL.widths || {};
+  const newWidths = newL.widths || {};
 
   const allTables = Array.from(
     new Set([...Object.keys(oldL.positions || {}), ...Object.keys(newL.positions || {})])
@@ -155,13 +193,15 @@ function computeLayoutDiff(oldRaw, newRaw) {
     const posChanged = JSON.stringify(p1) !== JSON.stringify(p2);
     const lockChanged = oldLocked.has(id) !== newLocked.has(id);
     const colorChanged = (oldColors[id] || "") !== (newColors[id] || "");
+    const widthChanged = (oldWidths[id] || 0) !== (newWidths[id] || 0);
 
-    if (posChanged || lockChanged || colorChanged) {
+    if (posChanged || lockChanged || colorChanged || widthChanged) {
       tableChanges.push({
         table: id,
         position: posChanged ? { from: p1 || null, to: p2 || null } : null,
         lock: lockChanged ? { from: oldLocked.has(id), to: newLocked.has(id) } : null,
-        color: colorChanged ? { from: oldColors[id] || "default", to: newColors[id] || "default" } : null
+        color: colorChanged ? { from: oldColors[id] || "default", to: newColors[id] || "default" } : null,
+        width: widthChanged ? { from: oldWidths[id] || "auto", to: newWidths[id] || "auto" } : null
       });
     }
   }
@@ -169,11 +209,13 @@ function computeLayoutDiff(oldRaw, newRaw) {
   const oldNotes = oldL.notes || [];
   const newNotes = newL.notes || [];
   const notesChanged = JSON.stringify(oldNotes) !== JSON.stringify(newNotes);
+  const areasChanged = JSON.stringify(oldL.workAreas || {}) !== JSON.stringify(newL.workAreas || {});
 
   return {
-    hasChanges: tableChanges.length > 0 || notesChanged,
+    hasChanges: tableChanges.length > 0 || notesChanged || areasChanged,
     tableChanges,
-    notesSummary: notesChanged ? { fromCount: oldNotes.length, toCount: newNotes.length } : null
+    notesSummary: notesChanged ? { fromCount: oldNotes.length, toCount: newNotes.length } : null,
+    workAreasChanged: areasChanged
   };
 }
 

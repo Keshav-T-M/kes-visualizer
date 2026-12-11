@@ -26,6 +26,13 @@ const {
 const { generatePrReviewMarkdown } = require("../core/prReview");
 const { generateMarkdownDocs, generateHtmlDataDictionary } = require("../core/docs");
 const { analyzeQueryImpact, scanWorkspaceReferences } = require("../core/impact");
+const {
+  addForeignKeyConstraint,
+  renameTableInSource,
+  deleteTableFromSource,
+  renameColumnInSource,
+  deleteColumnFromSource
+} = require("../core/editorOps");
 
 function execGit(args, cwd) {
   return new Promise((resolve, reject) => {
@@ -61,6 +68,16 @@ function attachMessageRouter(document, webview, session, onRefresh) {
         allowAutoDetect: isExistingSource
       });
 
+    const guardWritable = (label) => {
+      if (!isReadOnly) return true;
+      webview.postMessage({
+        type: "toast",
+        text: `Read-Only Mode: ${label} is disabled.`,
+        isError: true
+      });
+      return false;
+    };
+
     if (msg.type === "ready") {
       onRefresh();
     } else if (msg.type === "openSource") {
@@ -79,6 +96,56 @@ function attachMessageRouter(document, webview, session, onRefresh) {
         assumeSupabaseDefaults: msg.assumeSupabaseDefaults
       });
       webview.postMessage({ type: "permissionAnalysisResult", payload: report });
+    }
+    // --- Pillar 5A Two-Way Visual Editing Routes ---
+    else if (msg.type === "addForeignKey") {
+      if (!guardWritable("adding a foreign key")) return;
+      try {
+        const updated = addForeignKeyConstraint(document.getText(), msg.dialect, msg);
+        await replaceDocumentText(document, updated);
+        webview.postMessage({
+          type: "toast",
+          text: `Added FK: ${msg.fromTable}.${msg.fromCol} → ${msg.toTable}.${msg.toCol}`
+        });
+      } catch (err) {
+        webview.postMessage({ type: "toast", text: `Add FK failed: ${err.message}`, isError: true });
+      }
+    } else if (msg.type === "renameTable") {
+      if (!guardWritable("renaming a table")) return;
+      try {
+        const updated = renameTableInSource(document.getText(), msg.dialect, msg.oldTableId, msg.newName);
+        await replaceDocumentText(document, updated);
+        webview.postMessage({ type: "toast", text: `Renamed table '${msg.oldTableId}' → '${msg.newName}'.` });
+      } catch (err) {
+        webview.postMessage({ type: "toast", text: `Rename failed: ${err.message}`, isError: true });
+      }
+    } else if (msg.type === "deleteTable") {
+      if (!guardWritable("deleting a table")) return;
+      try {
+        const updated = deleteTableFromSource(document.getText(), msg.dialect, msg.tableId);
+        await replaceDocumentText(document, updated);
+        webview.postMessage({ type: "toast", text: `Deleted table '${msg.tableId}'.` });
+      } catch (err) {
+        webview.postMessage({ type: "toast", text: `Delete failed: ${err.message}`, isError: true });
+      }
+    } else if (msg.type === "renameColumn") {
+      if (!guardWritable("renaming a column")) return;
+      try {
+        const updated = renameColumnInSource(document.getText(), msg.dialect, msg.tableId, msg.oldCol, msg.newCol);
+        await replaceDocumentText(document, updated);
+        webview.postMessage({ type: "toast", text: `Renamed '${msg.tableId}.${msg.oldCol}' → '${msg.newCol}'.` });
+      } catch (err) {
+        webview.postMessage({ type: "toast", text: `Rename column failed: ${err.message}`, isError: true });
+      }
+    } else if (msg.type === "deleteColumn") {
+      if (!guardWritable("deleting a column")) return;
+      try {
+        const updated = deleteColumnFromSource(document.getText(), msg.dialect, msg.tableId, msg.colName);
+        await replaceDocumentText(document, updated);
+        webview.postMessage({ type: "toast", text: `Deleted column '${msg.tableId}.${msg.colName}'.` });
+      } catch (err) {
+        webview.postMessage({ type: "toast", text: `Delete column failed: ${err.message}`, isError: true });
+      }
     }
     // --- Pillar 3 Routes ---
     else if (msg.type === "pickTsTypesForDrift") {
@@ -107,9 +174,7 @@ function attachMessageRouter(document, webview, session, onRefresh) {
       try {
         const kesContent = supabaseTypesToKes(msg.tsText || "");
         if (msg.replaceCurrent) {
-          if (isReadOnly) {
-            return webview.postMessage({ type: "toast", text: "Read-Only Mode: use 'Save as New .kes' instead.", isError: true });
-          }
+          if (!guardWritable("replacing current file")) return;
           await replaceDocumentText(document, kesContent);
           webview.postMessage({ type: "toast", text: "Imported Supabase database.types.ts into current file." });
         } else {
@@ -196,15 +261,13 @@ function attachMessageRouter(document, webview, session, onRefresh) {
         } else {
           const updated = upsertLayoutComment(document.getText(), msg.dialect || "postgres", msg.layout || {});
           await replaceDocumentText(document, updated);
-          webview.postMessage({ type: "toast", text: "Deterministic layout saved inside .kes file." });
+          webview.postMessage({ type: "toast", text: "Deterministic layout & Work Areas saved inside .kes file." });
         }
       } catch (err) {
         webview.postMessage({ type: "toast", text: `Save failed: ${err.message}`, isError: true });
       }
     } else if (msg.type === "appendSnippet") {
-      if (isReadOnly) {
-        return webview.postMessage({ type: "toast", text: "Read-Only Mode: source edits disabled.", isError: true });
-      }
+      if (!guardWritable("source edits")) return;
       try {
         const updated = appendSnippetBeforeLayout(document.getText(), msg.snippet);
         await replaceDocumentText(document, updated);
@@ -213,9 +276,7 @@ function attachMessageRouter(document, webview, session, onRefresh) {
         webview.postMessage({ type: "toast", text: `Update failed: ${err.message}`, isError: true });
       }
     } else if (msg.type === "addColumnToTable") {
-      if (isReadOnly) {
-        return webview.postMessage({ type: "toast", text: "Read-Only Mode: adding columns is disabled.", isError: true });
-      }
+      if (!guardWritable("adding columns")) return;
       try {
         const updated = insertColumnIntoKes(document.getText(), msg.dialect, msg.tableId, msg.colDef);
         await replaceDocumentText(document, updated);
@@ -259,7 +320,7 @@ function attachMessageRouter(document, webview, session, onRefresh) {
       fs.writeFileSync(saveUri.fsPath, msg.content, "utf8");
       await vscode.commands.executeCommand("vscode.openWith", saveUri, "kes.schemaViewer");
     } else if (msg.type === "replaceWithKes") {
-      if (isReadOnly) return webview.postMessage({ type: "toast", text: "Read-Only Mode: use 'Save as New .kes' instead.", isError: true });
+      if (!guardWritable("replacing current file")) return;
       await replaceDocumentText(document, msg.content);
       webview.postMessage({ type: "toast", text: "Imported schema into current file." });
     } else if (msg.type === "requestGitDiff") {

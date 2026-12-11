@@ -12,6 +12,7 @@ const { listAvailableRoles } = require("./security");
 const { inferLegacyRelations } = require("./inference");
 const { buildBehaviorGraph } = require("./behavior");
 const { buildPartitionInfo } = require("./partitions");
+const { buildCacheKey, getCachedParse, setCachedParse, clearParseCache } = require("./parseCache");
 
 const ALL_DIALECTS = new Set([
   ...Object.keys(SQL_DIALECT_META),
@@ -107,6 +108,13 @@ function insertColumnIntoKes(rawText, dialect, tableId, colDef) {
 }
 
 function parseKesContent(rawText, fileName, options = {}) {
+  const cacheKey = options.bypassCache ? null : buildCacheKey(rawText, fileName, options);
+  if (cacheKey) {
+    const hit = getCachedParse(cacheKey);
+    if (hit) return { ...hit, fromCache: true };
+  }
+
+  const startMs = Date.now();
   const allowAutoDetect = Boolean(options.allowAutoDetect);
   const trimmed = (rawText || "").trim();
   if (!trimmed) {
@@ -279,13 +287,10 @@ function parseKesContent(rawText, fileName, options = {}) {
   }
 
   const tablesArr = Array.from(tablesMap.values());
-
-  // Pillar 4 Engines
   const inferredRelations = inferLegacyRelations(tablesArr, relations);
   const behaviorGraph = buildBehaviorGraph(tablesArr, triggers, securityModel.functions || []);
   const partitions = buildPartitionInfo(tablesArr, partitionChildren, indexes);
 
-  // Feed partition & recursive trigger warnings into Health Auditor
   for (const pw of partitions.partitionWarnings) initialIssues.push(pw);
   for (const rw of behaviorGraph.recursiveWarnings) {
     initialIssues.push({
@@ -309,8 +314,7 @@ function parseKesContent(rawText, fileName, options = {}) {
   });
 
   const schemas = Array.from(new Set(tablesArr.map((t) => t.schema)));
-
-  return {
+  const output = {
     file: fileName,
     dialect,
     dialectLabel,
@@ -332,8 +336,13 @@ function parseKesContent(rawText, fileName, options = {}) {
     securityModel,
     healthScore,
     healthIssues,
-    savedLayout
+    savedLayout,
+    parseMs: Date.now() - startMs,
+    fromCache: false
   };
+
+  if (cacheKey) setCachedParse(cacheKey, output);
+  return output;
 }
 
 function computeSchemaDiff(oldSchema, newSchema) {
@@ -430,6 +439,7 @@ function computeSchemaDiff(oldSchema, newSchema) {
 
 module.exports = {
   parseKesContent,
+  clearParseCache,
   detectDialect,
   convertSourceToKes,
   computeSchemaDiff,
