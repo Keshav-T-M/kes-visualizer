@@ -1,0 +1,110 @@
+.p2-ctx-menu {
+  position: fixed;
+  min-width: 220px;
+  background: #1e293b;
+  border: 1px solid #475569;
+  border-radius: 8px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.6);
+  padding: 4px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.p2-ctx-item {
+  background: transparent;
+  border: none;
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: 5px;
+  color: #f8fafc;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.p2-ctx-item:hover {
+  background: #2563eb;
+}
+
+.p2-verdict {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.p2-verdict.ok { background: #14532d; border: 1px solid #22c55e; color: #bbf7d0; }
+.p2-verdict.warn { background: #451a03; border: 1px solid #f59e0b; color: #fde68a; }
+.p2-verdict.danger { background: #450a0a; border: 1px solid #ef4444; color: #fecaca; }
+.p2-verdict.denied { background: #3f1d2e; border: 1px solid #ec4899; color: #fbcfe8; }
+
+.p2-step-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.p2-step {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #0f172a;
+  border-left: 3px solid #64748b;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.p2-step.pass { border-left-color: #22c55e; }
+.p2-step.fail { border-left-color: #ef4444; }
+.p2-step.warn { border-left-color: #f59e0b; }
+.p2-step.info { border-left-color: #38bdf8; }
+
+.p2-step-title {
+  font-weight: 700;
+  margin-bottom: 2px;
+  color: #e2e8f0;
+}
+
+.p2-rec-box {
+  padding: 10px;
+  border-radius: 6px;
+  background: #172554;
+  border: 1px solid #3b82f6;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.p2-rec-box pre {
+  margin: 0;
+  padding: 8px;
+  font-size: 11px;
+}
+
+.p2-trust-bar {
+  padding: 8px 14px;
+  background: #0f172a;
+  border-bottom: 1px solid #334155;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.p2-trust-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid #475569;
+  color: #cbd5e1;
+}
+
+.p2-trust-pill.pass { background: #14532d; border-color: #22c55e; color: #86efac; }
+.p2-trust-pill.fail { background: #450a0a; border-color: #ef4444; color: #fca5a5; }
+.p2-trust-pill.warn { background: #451a03; border-color: #f59e0b; color: #fde68a; }
+.p2-trust-pill.info { background: #1e3a8a; border-color: #3b82f6; color: #bfdbfe; }
+.p2-trust-pill.unverified { background: #1e293b; border-color: #64748b; color: #94a3b8; }

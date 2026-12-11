@@ -17,6 +17,7 @@ const {
   recoverLayout,
   computeLayoutDiff
 } = require("../core/layout");
+const { analyzeEffectivePermissions } = require("../core/security");
 
 function execGit(args, cwd) {
   return new Promise((resolve, reject) => {
@@ -58,6 +59,20 @@ function attachMessageRouter(document, webview, session, onRefresh) {
           vscode.ViewColumn.Beside
         );
       }
+    } else if (msg.type === "analyzePermissions") {
+      const parsed = parseKesContent(document.getText(), path.basename(document.fileName), {
+        allowAutoDetect: isExistingSource
+      });
+      if (parsed.error) {
+        return webview.postMessage({ type: "permissionAnalysisResult", payload: { error: parsed.error } });
+      }
+      const report = analyzeEffectivePermissions(parsed, {
+        tableId: msg.tableId,
+        role: msg.role,
+        operation: msg.operation,
+        assumeSupabaseDefaults: msg.assumeSupabaseDefaults
+      });
+      webview.postMessage({ type: "permissionAnalysisResult", payload: report });
     } else if (msg.type === "saveLayout") {
       try {
         if (isExistingSource) {
@@ -136,7 +151,9 @@ function attachMessageRouter(document, webview, session, onRefresh) {
         const currentLayout = isExistingSource
           ? readSidecarLayout(fsPath) || {}
           : extractSavedLayout(document.getText()) || {};
-        const recovery = isExistingSource ? { found: Boolean(readSidecarLayout(fsPath)), valid: true } : recoverLayout(document.getText());
+        const recovery = isExistingSource
+          ? { found: Boolean(readSidecarLayout(fsPath)), valid: true }
+          : recoverLayout(document.getText());
 
         let oldLayout = {};
         let gitNote = "";
@@ -152,10 +169,7 @@ function attachMessageRouter(document, webview, session, onRefresh) {
         }
 
         const diff = computeLayoutDiff(oldLayout, currentLayout);
-        webview.postMessage({
-          type: "layoutDiffResult",
-          payload: { diff, recovery, gitNote }
-        });
+        webview.postMessage({ type: "layoutDiffResult", payload: { diff, recovery, gitNote } });
       } catch (err) {
         webview.postMessage({ type: "toast", text: `Layout diff failed: ${err.message}`, isError: true });
       }

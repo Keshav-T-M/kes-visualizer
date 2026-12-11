@@ -24,9 +24,11 @@ function buildWebviewHtml(extensionUri, webview) {
     .replace(/{{NONCE}}/g, getNonce())
     .replace(/{{STYLE_URI}}/g, uriOf("webview", "style.css"))
     .replace(/{{PILLAR1_CSS_URI}}/g, uriOf("webview", "pillar1.css"))
+    .replace(/{{PILLAR2_CSS_URI}}/g, uriOf("webview", "pillar2.css"))
     .replace(/{{GEN_URI}}/g, uriOf("webview", "generators.js"))
     .replace(/{{SCRIPT_URI}}/g, uriOf("webview", "app.js"))
-    .replace(/{{PILLAR1_JS_URI}}/g, uriOf("webview", "pillar1Ui.js"));
+    .replace(/{{PILLAR1_JS_URI}}/g, uriOf("webview", "pillar1Ui.js"))
+    .replace(/{{PILLAR2_JS_URI}}/g, uriOf("webview", "pillar2Ui.js"));
 }
 
 function bindDocumentToWebview(extensionUri, document, webviewPanel, session) {

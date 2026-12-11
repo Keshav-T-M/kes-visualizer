@@ -60,14 +60,13 @@ const DIALECT_FORBIDDEN = {
 };
 
 const NON_STRUCTURAL_DUMP_REGEX =
-  /^(?:SET\b|SELECT\s+pg_catalog\.|START\s+TRANSACTION\b|BEGIN\b|COMMIT\b|END\b|USE\b|LOCK\s+TABLES\b|UNLOCK\s+TABLES\b|DROP\s+(?:TABLE|VIEW|TYPE|SCHEMA|INDEX|SEQUENCE|EXTENSION|FUNCTION|TRIGGER)\b|CREATE\s+SEQUENCE\b|ALTER\s+SEQUENCE\b|ALTER\s+(?:TABLE|VIEW|TYPE|SCHEMA|FUNCTION|DOMAIN)\s+(?:ONLY\s+)?\S+\s+OWNER\s+TO\b|ALTER\s+TABLE\s+(?:ONLY\s+)?\S+\s+ALTER\s+COLUMN\s+\S+\s+SET\s+DEFAULT\s+nextval\b|COMMENT\s+ON\s+EXTENSION\b|PRAGMA\b|GO\b)/i;
+  /^(?:SET\b|SELECT\s+pg_catalog\.|START\s+TRANSACTION\b|BEGIN\b|COMMIT\b|END\b|USE\b|LOCK\s+TABLES\b|UNLOCK\s+TABLES\b|DROP\s+(?:TABLE|VIEW|TYPE|SCHEMA|INDEX|SEQUENCE|EXTENSION|FUNCTION|TRIGGER|POLICY|ROLE)\b|CREATE\s+SEQUENCE\b|ALTER\s+SEQUENCE\b|ALTER\s+(?:TABLE|VIEW|TYPE|SCHEMA|FUNCTION|DOMAIN)\s+(?:ONLY\s+)?\S+\s+OWNER\s+TO\b|ALTER\s+TABLE\s+(?:ONLY\s+)?\S+\s+ALTER\s+COLUMN\s+\S+\s+SET\s+DEFAULT\s+nextval\b|COMMENT\s+ON\s+EXTENSION\b|PRAGMA\b|GO\b)/i;
 
 const UNSUPPORTED_OBJECT_REGEX =
-  /^(?:CREATE\s+(?:OR\s+REPLACE\s+)?(?:EXTENSION|FUNCTION|PROCEDURE|TRIGGER|DOMAIN|RULE|AGGREGATE|OPERATOR|PUBLICATION|SUBSCRIPTION|EVENT\s+TRIGGER)\b|GRANT\b|REVOKE\b|ALTER\s+DEFAULT\s+PRIVILEGES\b|COMMENT\s+ON\s+(?:TABLE|COLUMN|INDEX|CONSTRAINT|TYPE|SCHEMA)\b|INSERT\s+INTO\b|COPY\b)/i;
+  /^(?:CREATE\s+(?:OR\s+REPLACE\s+)?(?:EXTENSION|PROCEDURE|TRIGGER|DOMAIN|RULE|AGGREGATE|OPERATOR|PUBLICATION|SUBSCRIPTION|EVENT\s+TRIGGER)\b|COMMENT\s+ON\s+(?:TABLE|COLUMN|INDEX|CONSTRAINT|TYPE|SCHEMA)\b|INSERT\s+INTO\b|COPY\b)/i;
 
 function preprocessDumpBlocks(sql, diagnostics) {
   let out = sql;
-
   out = out.replace(/^COPY\s+([^\s(]+)[\s\S]*?FROM\s+stdin;\r?\n[\s\S]*?^\\\.\s*$/gim, (match, tbl) => {
     diagnostics.push({
       category: "non_structural_dump",
@@ -76,7 +75,6 @@ function preprocessDumpBlocks(sql, diagnostics) {
     });
     return "\n";
   });
-
   out = out.replace(/\/\*!\d+[\s\S]*?\*\/\s*;?/g, (match) => {
     diagnostics.push({
       category: "non_structural_dump",
@@ -85,7 +83,6 @@ function preprocessDumpBlocks(sql, diagnostics) {
     });
     return "\n";
   });
-
   return out;
 }
 
@@ -145,13 +142,10 @@ function splitSqlStatements(sql) {
       continue;
     }
 
-    if (!inDouble && !inBacktick && ch === "'" && sql[i - 1] !== "\\") {
-      inSingle = !inSingle;
-    } else if (!inSingle && !inBacktick && ch === '"' && sql[i - 1] !== "\\") {
-      inDouble = !inDouble;
-    } else if (!inSingle && !inDouble && ch === "`") {
-      inBacktick = !inBacktick;
-    } else if (!inSingle && !inDouble && !inBacktick) {
+    if (!inDouble && !inBacktick && ch === "'" && sql[i - 1] !== "\\") inSingle = !inSingle;
+    else if (!inSingle && !inBacktick && ch === '"' && sql[i - 1] !== "\\") inDouble = !inDouble;
+    else if (!inSingle && !inDouble && ch === "`") inBacktick = !inBacktick;
+    else if (!inSingle && !inDouble && !inBacktick) {
       if (ch === "(") depth++;
       else if (ch === ")") depth = Math.max(0, depth - 1);
       else if (ch === ";" && depth === 0) {
@@ -192,6 +186,25 @@ function splitTopLevelCommas(body) {
   return parts;
 }
 
+function extractBalancedParen(str, startIdx) {
+  const open = str.indexOf("(", startIdx);
+  if (open === -1) return "";
+  let depth = 0;
+  let inSingle = false;
+  for (let i = open; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === "'" && str[i - 1] !== "\\") inSingle = !inSingle;
+    else if (!inSingle) {
+      if (ch === "(") depth++;
+      else if (ch === ")") {
+        depth--;
+        if (depth === 0) return str.slice(open + 1, i).trim();
+      }
+    }
+  }
+  return "";
+}
+
 function cleanIdent(raw) {
   return String(raw || "")
     .trim()
@@ -210,6 +223,66 @@ function splitSchemaTable(rawRef, defaultSchema) {
 function makeTableId(schema, name, defaultSchema) {
   if (!schema || schema === defaultSchema || schema === "default") return name;
   return `${schema}.${name}`;
+}
+
+function parsePrivilegeList(rawPrivs) {
+  return splitTopLevelCommas(rawPrivs)
+    .map((entry) => {
+      const m = entry.trim().match(/^(ALL(?:\s+PRIVILEGES)?|SELECT|INSERT|UPDATE|DELETE|TRUNCATE|REFERENCES|TRIGGER|USAGE|CREATE|EXECUTE)(?:\s*\(([^)]+)\))?$/i);
+      if (!m) return null;
+      const op = m[1].toUpperCase().startsWith("ALL") ? "ALL" : m[1].toUpperCase();
+      const columns = m[2]
+        ? m[2].split(",").map((c) => cleanIdent(c).toLowerCase()).filter(Boolean)
+        : null;
+      return { op, columns };
+    })
+    .filter(Boolean);
+}
+
+function parseRoleList(rawRoles) {
+  return String(rawRoles || "")
+    .replace(/\bWITH\s+GRANT\s+OPTION\b.*$/i, "")
+    .replace(/\bCASCADE\b.*$/i, "")
+    .replace(/\bRESTRICT\b.*$/i, "")
+    .split(",")
+    .map((r) => cleanIdent(r).toLowerCase())
+    .filter(Boolean);
+}
+
+function parsePolicyStatement(stmt, defaultSchema) {
+  const head = stmt.match(
+    /^CREATE\s+POLICY\s+("[^"]+"|\S+)\s+ON\s+([^\s(]+)([\s\S]*)$/i
+  );
+  if (!head) return null;
+
+  const name = cleanIdent(head[1]);
+  const target = splitSchemaTable(head[2], defaultSchema);
+  const rest = head[3] || "";
+
+  const mode = /\bAS\s+RESTRICTIVE\b/i.test(rest) ? "RESTRICTIVE" : "PERMISSIVE";
+  const cmdMatch = rest.match(/\bFOR\s+(ALL|SELECT|INSERT|UPDATE|DELETE)\b/i);
+  const command = cmdMatch ? cmdMatch[1].toUpperCase() : "ALL";
+
+  const toMatch = rest.match(/\bTO\s+([\s\S]+?)(?=\bUSING\b|\bWITH\s+CHECK\b|$)/i);
+  const roles = toMatch ? parseRoleList(toMatch[1]) : ["public"];
+
+  const usingIdx = rest.search(/\bUSING\s*\(/i);
+  const usingExpr = usingIdx !== -1 ? extractBalancedParen(rest, usingIdx) : "";
+
+  const checkIdx = rest.search(/\bWITH\s+CHECK\s*\(/i);
+  const withCheckExpr = checkIdx !== -1 ? extractBalancedParen(rest, checkIdx) : "";
+
+  return {
+    name,
+    tableKey: makeTableId(target.schema, target.name, defaultSchema).toLowerCase(),
+    schema: target.schema,
+    tableName: target.name,
+    mode,
+    command,
+    roles,
+    usingExpr,
+    withCheckExpr
+  };
 }
 
 function getAstIdent(node) {
@@ -403,14 +476,147 @@ function parseSqlSchema(sqlBody, dialect) {
   const relations = [];
   const enums = new Map();
   const rlsTables = new Set();
+  const forceRlsTables = new Set();
   const policyCounts = new Map();
   const indexedCols = new Set();
+  const indexes = [];
   const postPkConstraints = new Map();
   const postUqConstraints = new Map();
+
+  // Pillar 2 Security Model artifacts
+  const policies = [];
+  const privileges = []; // ordered GRANT / REVOKE statements
+  const defaultPrivileges = [];
+  const roleGrants = []; // { parentRole, memberRole }
+  const rolesMeta = {};  // roleName -> { bypassRls: bool, superuser: bool }
+  const functions = [];  // { schema, name, securityDefiner, hasSearchPath }
 
   for (const stmt of statements) {
     if (/^CREATE\s+SCHEMA\b/i.test(stmt)) continue;
 
+    // CREATE / ALTER ROLE
+    const roleMatch = stmt.match(/^(?:CREATE|ALTER)\s+ROLE\s+("[^"]+"|\S+)([\s\S]*)$/i);
+    if (roleMatch) {
+      const rName = cleanIdent(roleMatch[1]).toLowerCase();
+      const opts = roleMatch[2] || "";
+      if (!rolesMeta[rName]) rolesMeta[rName] = { bypassRls: false, superuser: false };
+      if (/\bBYPASSRLS\b/i.test(opts) && !/\bNOBYPASSRLS\b/i.test(opts)) rolesMeta[rName].bypassRls = true;
+      if (/\bNOBYPASSRLS\b/i.test(opts)) rolesMeta[rName].bypassRls = false;
+      if (/\bSUPERUSER\b/i.test(opts) && !/\bNOSUPERUSER\b/i.test(opts)) rolesMeta[rName].superuser = true;
+      continue;
+    }
+
+    // ALTER DEFAULT PRIVILEGES
+    const defPrivMatch = stmt.match(
+      /^ALTER\s+DEFAULT\s+PRIVILEGES\s+(?:FOR\s+(?:ROLE|USER)\s+\S+\s+)?(?:IN\s+SCHEMA\s+([^\s]+)\s+)?(GRANT|REVOKE)\s+([\s\S]+?)\s+ON\s+(TABLES|FUNCTIONS|SEQUENCES)\s+(?:TO|FROM)\s+([\s\S]+)$/i
+    );
+    if (defPrivMatch) {
+      defaultPrivileges.push({
+        schema: cleanIdent(defPrivMatch[1] || meta.defaultSchema).toLowerCase(),
+        action: defPrivMatch[2].toUpperCase(),
+        privileges: parsePrivilegeList(defPrivMatch[3]),
+        objectType: defPrivMatch[4].toUpperCase(),
+        roles: parseRoleList(defPrivMatch[5])
+      });
+      continue;
+    }
+
+    // GRANT / REVOKE
+    if (/^(?:GRANT|REVOKE)\b/i.test(stmt)) {
+      const action = /^GRANT\b/i.test(stmt) ? "GRANT" : "REVOKE";
+
+      // 1. Schema privilege: GRANT USAGE ON SCHEMA ...
+      const schemaPriv = stmt.match(
+        /^(?:GRANT|REVOKE)\s+([\s\S]+?)\s+ON\s+SCHEMA\s+([^\s]+)\s+(?:TO|FROM)\s+([\s\S]+)$/i
+      );
+      if (schemaPriv) {
+        privileges.push({
+          action,
+          scope: "schema",
+          schema: cleanIdent(schemaPriv[2]).toLowerCase(),
+          privileges: parsePrivilegeList(schemaPriv[1]),
+          roles: parseRoleList(schemaPriv[3])
+        });
+        continue;
+      }
+
+      // 2. ALL TABLES IN SCHEMA
+      const allTblPriv = stmt.match(
+        /^(?:GRANT|REVOKE)\s+([\s\S]+?)\s+ON\s+ALL\s+TABLES\s+IN\s+SCHEMA\s+([^\s]+)\s+(?:TO|FROM)\s+([\s\S]+)$/i
+      );
+      if (allTblPriv) {
+        privileges.push({
+          action,
+          scope: "all_tables",
+          schema: cleanIdent(allTblPriv[2]).toLowerCase(),
+          privileges: parsePrivilegeList(allTblPriv[1]),
+          roles: parseRoleList(allTblPriv[3])
+        });
+        continue;
+      }
+
+      // 3. Function privilege
+      const fnPriv = stmt.match(
+        /^(?:GRANT|REVOKE)\s+([\s\S]+?)\s+ON\s+FUNCTION\s+([^\s(]+)(?:\([^)]*\))?\s+(?:TO|FROM)\s+([\s\S]+)$/i
+      );
+      if (fnPriv) {
+        const fnRef = splitSchemaTable(fnPriv[2], meta.defaultSchema);
+        privileges.push({
+          action,
+          scope: "function",
+          target: makeTableId(fnRef.schema, fnRef.name, meta.defaultSchema).toLowerCase(),
+          privileges: parsePrivilegeList(fnPriv[1]),
+          roles: parseRoleList(fnPriv[3])
+        });
+        continue;
+      }
+
+      // 4. Table / Column privilege
+      const tblPriv = stmt.match(
+        /^(?:GRANT|REVOKE)\s+([\s\S]+?)\s+ON\s+(?:TABLE\s+)?([^\s]+)\s+(?:TO|FROM)\s+([\s\S]+)$/i
+      );
+      if (tblPriv) {
+        const ref = splitSchemaTable(tblPriv[2], meta.defaultSchema);
+        privileges.push({
+          action,
+          scope: "table",
+          schema: ref.schema.toLowerCase(),
+          tableKey: makeTableId(ref.schema, ref.name, meta.defaultSchema).toLowerCase(),
+          privileges: parsePrivilegeList(tblPriv[1]),
+          roles: parseRoleList(tblPriv[3])
+        });
+        continue;
+      }
+
+      // 5. Role membership: GRANT parent_role TO member_role
+      const roleMem = stmt.match(/^(?:GRANT|REVOKE)\s+([^;]+?)\s+(?:TO|FROM)\s+([^;]+)$/i);
+      if (roleMem && !/\bON\b/i.test(stmt)) {
+        const parents = parseRoleList(roleMem[1]);
+        const members = parseRoleList(roleMem[2]);
+        if (action === "GRANT") {
+          parents.forEach((p) => members.forEach((m) => roleGrants.push({ parentRole: p, memberRole: m })));
+        }
+        continue;
+      }
+
+      continue;
+    }
+
+    // CREATE [OR REPLACE] FUNCTION (Security Definer & search_path analysis)
+    const fnMatch = stmt.match(/^CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+([^\s(]+)\s*\(/i);
+    if (fnMatch) {
+      const ref = splitSchemaTable(fnMatch[1], meta.defaultSchema);
+      functions.push({
+        id: makeTableId(ref.schema, ref.name, meta.defaultSchema),
+        schema: ref.schema,
+        name: ref.name,
+        securityDefiner: /\bSECURITY\s+DEFINER\b/i.test(stmt),
+        hasSearchPath: /\bSET\s+search_path\b/i.test(stmt)
+      });
+      continue;
+    }
+
+    // CREATE TYPE ... AS ENUM (...)
     const enumMatch = stmt.match(/^CREATE\s+TYPE\s+([^\s]+)\s+AS\s+ENUM\s*\(([^)]+)\)/i);
     if (enumMatch) {
       const { name } = splitSchemaTable(enumMatch[1], meta.defaultSchema);
@@ -422,36 +628,53 @@ function parseSqlSchema(sqlBody, dialect) {
       continue;
     }
 
+    // ALTER TABLE ... ENABLE / FORCE ROW LEVEL SECURITY
     const rlsMatch = stmt.match(
-      /^ALTER\s+TABLE\s+(?:ONLY\s+)?([^\s;]+)\s+ENABLE\s+ROW\s+LEVEL\s+SECURITY\b/i
+      /^ALTER\s+TABLE\s+(?:ONLY\s+)?([^\s;]+)\s+(ENABLE|FORCE)\s+ROW\s+LEVEL\s+SECURITY\b/i
     );
     if (rlsMatch) {
       const t = splitSchemaTable(rlsMatch[1], meta.defaultSchema);
-      rlsTables.add(makeTableId(t.schema, t.name, meta.defaultSchema).toLowerCase());
-      continue;
-    }
-
-    const policyMatch = stmt.match(/^CREATE\s+POLICY\s+.+?\bON\s+([^\s(]+)/i);
-    if (policyMatch) {
-      const t = splitSchemaTable(policyMatch[1], meta.defaultSchema);
       const key = makeTableId(t.schema, t.name, meta.defaultSchema).toLowerCase();
-      policyCounts.set(key, (policyCounts.get(key) || 0) + 1);
+      if (rlsMatch[2].toUpperCase() === "FORCE") forceRlsTables.add(key);
+      else rlsTables.add(key);
       continue;
     }
 
+    // CREATE POLICY (Full Pillar 2 parsing)
+    if (/^CREATE\s+POLICY\b/i.test(stmt)) {
+      const pol = parsePolicyStatement(stmt, meta.defaultSchema);
+      if (pol) {
+        policies.push(pol);
+        policyCounts.set(pol.tableKey, (policyCounts.get(pol.tableKey) || 0) + 1);
+      }
+      continue;
+    }
+
+    // CREATE [UNIQUE] INDEX (Captures ordered columns for redundant index detection)
     const idxMatch = stmt.match(
-      /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?\S+\s+ON\s+(?:ONLY\s+)?([^\s(]+)\s*(?:USING\s+\w+\s*)?\(([^)]+)\)/i
+      /^CREATE\s+(UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?("[^"]+"|`[^`]+`|\S+)\s+ON\s+(?:ONLY\s+)?([^\s(]+)\s*(?:USING\s+(\w+)\s*)?\(([^)]+)\)/i
     );
     if (idxMatch) {
-      const t = splitSchemaTable(idxMatch[1], meta.defaultSchema);
-      const key = makeTableId(t.schema, t.name, meta.defaultSchema).toLowerCase();
-      idxMatch[2].split(",").forEach((rawCol) => {
-        const c = cleanIdent(rawCol.trim().split(/\s+/)[0]);
-        if (c) indexedCols.add(`${key}.${c.toLowerCase()}`);
-      });
+      const isUnique = Boolean(idxMatch[1]);
+      const idxName = cleanIdent(idxMatch[2]);
+      const t = splitSchemaTable(idxMatch[3], meta.defaultSchema);
+      const method = (idxMatch[4] || "btree").toLowerCase();
+      const tableId = makeTableId(t.schema, t.name, meta.defaultSchema);
+      const key = tableId.toLowerCase();
+      const cols = idxMatch[5]
+        .split(",")
+        .map((rawCol) => cleanIdent(rawCol.trim().split(/\s+/)[0]).toLowerCase())
+        .filter(Boolean);
+
+      if (cols.length) {
+        indexes.push({ name: idxName, tableId, tableKey: key, unique: isUnique, method, columns: cols });
+        // Leading column satisfies single-column FK index lookups
+        indexedCols.add(`${key}.${cols[0]}`);
+      }
       continue;
     }
 
+    // ALTER TABLE ADD PRIMARY KEY
     const alterPkMatch = stmt.match(
       /^ALTER\s+TABLE\s+(?:ONLY\s+)?([^\s]+)\s+ADD\s+(?:CONSTRAINT\s+\S+\s+)?PRIMARY\s+KEY\s*\(([^)]+)\)/i
     );
@@ -463,6 +686,7 @@ function parseSqlSchema(sqlBody, dialect) {
       continue;
     }
 
+    // ALTER TABLE ADD UNIQUE
     const alterUqMatch = stmt.match(
       /^ALTER\s+TABLE\s+(?:ONLY\s+)?([^\s]+)\s+ADD\s+(?:CONSTRAINT\s+\S+\s+)?UNIQUE\s*\(([^)]+)\)/i
     );
@@ -474,6 +698,7 @@ function parseSqlSchema(sqlBody, dialect) {
       continue;
     }
 
+    // ALTER TABLE ADD FOREIGN KEY
     const alterFkMatch = stmt.match(
       /^ALTER\s+TABLE\s+(?:ONLY\s+)?([^\s]+)\s+ADD\s+(?:CONSTRAINT\s+\S+\s+)?FOREIGN\s+KEY\s*\(([^)]+)\)\s+REFERENCES\s+([^\s(]+)\s*\(([^)]+)\)(.*)$/i
     );
@@ -501,12 +726,15 @@ function parseSqlSchema(sqlBody, dialect) {
       continue;
     }
 
+    // CREATE VIEW (with security_invoker detection)
     const viewMatch = stmt.match(
-      /^CREATE\s+(?:OR\s+REPLACE\s+)?(?:MATERIALIZED\s+)?VIEW\s+([^\s(]+)\s+AS\s+SELECT\s+([\s\S]+?)\s+FROM\s+([^\s;]+)/i
+      /^CREATE\s+(?:OR\s+REPLACE\s+)?(?:MATERIALIZED\s+)?VIEW\s+([^\s(]+)(?:\s+WITH\s*\(([^)]+)\))?\s+AS\s+SELECT\s+([\s\S]+?)\s+FROM\s+([^\s;]+)/i
     );
     if (viewMatch) {
       const vt = splitSchemaTable(viewMatch[1], meta.defaultSchema);
-      const selectCols = viewMatch[2]
+      const viewOpts = viewMatch[2] || "";
+      const securityInvoker = /security_invoker\s*=\s*(true|on|1)/i.test(viewOpts);
+      const selectCols = viewMatch[3]
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean)
@@ -523,6 +751,7 @@ function parseSqlSchema(sqlBody, dialect) {
         schema: vt.schema,
         name: vt.name,
         isView: true,
+        securityInvoker,
         columns: selectCols.length ? selectCols : [{ name: "*", type: "VIEW", pk: false, fk: false, unique: false, notNull: false }]
       });
       continue;
@@ -530,21 +759,13 @@ function parseSqlSchema(sqlBody, dialect) {
 
     if (NON_STRUCTURAL_DUMP_REGEX.test(stmt)) {
       const head = stmt.replace(/\s+/g, " ").slice(0, 85);
-      diagnostics.push({
-        category: "non_structural_dump",
-        summary: `Ignored dump artifact: ${head}`,
-        snippet: head
-      });
+      diagnostics.push({ category: "non_structural_dump", summary: `Ignored dump artifact: ${head}`, snippet: head });
       continue;
     }
 
     if (UNSUPPORTED_OBJECT_REGEX.test(stmt)) {
       const head = stmt.replace(/\s+/g, " ").slice(0, 85);
-      diagnostics.push({
-        category: "unsupported_object",
-        summary: `Valid SQL object not yet visualized: ${head}`,
-        snippet: head
-      });
+      diagnostics.push({ category: "unsupported_object", summary: `Valid SQL object not yet visualized: ${head}`, snippet: head });
       continue;
     }
 
@@ -552,7 +773,7 @@ function parseSqlSchema(sqlBody, dialect) {
       const firstWord = stmt.split(/\s+/)[0].toUpperCase();
       return {
         error:
-          `Only structured schema DDL (CREATE TABLE, VIEW, INDEX, TYPE, POLICY, RLS) is allowed. ` +
+          `Only structured schema DDL (CREATE TABLE, VIEW, INDEX, TYPE, POLICY, GRANT, RLS, FUNCTION) is allowed. ` +
           `Rejected statement starting with '${firstWord}'.`
       };
     }
@@ -654,14 +875,9 @@ function parseSqlSchema(sqlBody, dialect) {
       }
     }
 
+    if (!parsedTable) parsedTable = parseCreateTableStrictFallback(stmt, meta.defaultSchema);
     if (!parsedTable) {
-      parsedTable = parseCreateTableStrictFallback(stmt, meta.defaultSchema);
-    }
-
-    if (!parsedTable) {
-      return {
-        error: `${meta.label} syntax error inside CREATE TABLE statement:\n${stmt.slice(0, 140)}`
-      };
+      return { error: `${meta.label} syntax error inside CREATE TABLE statement:\n${stmt.slice(0, 140)}` };
     }
 
     tables.push({
@@ -687,9 +903,7 @@ function parseSqlSchema(sqlBody, dialect) {
   }
 
   if (!tables.length) {
-    return {
-      error: "No CREATE TABLE or VIEW schema definitions were found in this file."
-    };
+    return { error: "No CREATE TABLE or VIEW schema definitions were found in this file." };
   }
 
   return {
@@ -699,9 +913,19 @@ function parseSqlSchema(sqlBody, dialect) {
     relations,
     enums,
     rlsTables,
+    forceRlsTables,
     policyCounts,
     indexedCols,
-    diagnostics
+    indexes,
+    diagnostics,
+    securityModel: {
+      policies,
+      privileges,
+      defaultPrivileges,
+      roleGrants,
+      rolesMeta,
+      functions
+    }
   };
 }
 

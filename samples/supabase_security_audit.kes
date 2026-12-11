@@ -1,0 +1,38 @@
+-- @kes-dialect: postgres
+CREATE TABLE public.profiles (
+    id UUID PRIMARY KEY,
+    username VARCHAR(60) NOT NULL UNIQUE,
+    role VARCHAR(30) NOT NULL,
+    external_uuid TEXT,
+    metadata JSON
+);
+
+CREATE TABLE public.billing_records (
+    id SERIAL PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+    amount NUMERIC(10, 2) NOT NULL,
+    createdAt TIMESTAMPTZ NOT NULL
+);
+
+-- Redundant prefix index: idx_billing_user is already covered by idx_billing_user_created
+CREATE INDEX idx_billing_user ON public.billing_records (user_id);
+CREATE INDEX idx_billing_user_created ON public.billing_records (user_id, createdAt);
+
+-- Grants & RLS scenario: own-row UPDATE policy exists, but broad UPDATE still exposes profiles.role!
+ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "Users read own profile" ON public.profiles FOR SELECT TO authenticated USING (auth.uid() = id);
+CREATE POLICY "Users update own profile" ON public.profiles FOR UPDATE TO authenticated USING (auth.uid() = id) WITH CHECK (auth.uid() = id);
+CREATE POLICY "Block suspended users" ON public.profiles AS RESTRICTIVE FOR ALL TO authenticated USING (role <> 'suspended');
+
+-- Revoke anon SELECT on billing_records -> triggers 42501 when analyzed as anon
+REVOKE SELECT ON TABLE public.billing_records FROM anon;
+ALTER TABLE public.billing_records ENABLE ROW LEVEL SECURITY;
+
+-- SECURITY DEFINER function missing SET search_path
+CREATE OR REPLACE FUNCTION public.promote_user(uid UUID) RETURNS void LANGUAGE sql SECURITY DEFINER AS $$
+  UPDATE public.profiles SET role = 'admin' WHERE id = uid;
+$$;
+
+-- View without security_invoker = true
+CREATE VIEW public.profile_summary AS
+SELECT id, username, role FROM public.profiles;

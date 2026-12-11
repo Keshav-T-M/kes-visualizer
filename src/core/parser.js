@@ -7,6 +7,8 @@ const {
   extractSavedLayout,
   upsertLayoutComment
 } = require("./layout");
+const { auditSchema } = require("./auditor");
+const { listAvailableRoles } = require("./security");
 
 const ALL_DIALECTS = new Set([
   ...Object.keys(SQL_DIALECT_META),
@@ -25,7 +27,6 @@ function detectDialect(rawText, fileName = "") {
     if (/\b(?:Column|mapped_column)\s*\(/.test(body)) return "sqlalchemy";
   }
 
-  // SQL dialect heuristics
   if (/\bAUTOINCREMENT\b|\bWITHOUT\s+ROWID\b|\bPRAGMA\b/i.test(body)) return "sqlite";
   if (/\bIDENTITY\s*\(|\bNVARCHAR\b|\[dbo\]\./i.test(body)) return "tsql";
   if (/\bVARCHAR2\b|\bSYSDATE\b/i.test(body)) return "oracle";
@@ -112,37 +113,6 @@ function insertColumnIntoKes(rawText, dialect, tableId, colDef) {
   return rawText;
 }
 
-function detectCircularDeps(relations) {
-  const adj = new Map();
-  relations.forEach((r) => {
-    if (r.broken || r.fromId === r.toId) return;
-    if (!adj.has(r.fromId)) adj.set(r.fromId, new Set());
-    adj.get(r.fromId).add(r.toId);
-  });
-
-  const visited = new Set();
-  const stack = new Set();
-  const cycles = [];
-
-  function dfs(node, pathArr) {
-    visited.add(node);
-    stack.add(node);
-    for (const next of adj.get(node) || []) {
-      if (!visited.has(next)) dfs(next, [...pathArr, next]);
-      else if (stack.has(next)) {
-        const idx = pathArr.indexOf(next);
-        if (idx !== -1) cycles.push([...pathArr.slice(idx), next].join(" -> "));
-      }
-    }
-    stack.delete(node);
-  }
-
-  for (const node of adj.keys()) {
-    if (!visited.has(node)) dfs(node, [node]);
-  }
-  return cycles;
-}
-
 function parseKesContent(rawText, fileName, options = {}) {
   const allowAutoDetect = Boolean(options.allowAutoDetect);
   const trimmed = (rawText || "").trim();
@@ -206,9 +176,12 @@ function parseKesContent(rawText, fileName, options = {}) {
     relations: rawRelations,
     enums,
     rlsTables,
+    forceRlsTables = new Set(),
     policyCounts,
     indexedCols,
-    diagnostics = []
+    indexes = [],
+    diagnostics = [],
+    securityModel = { policies: [], privileges: [], defaultPrivileges: [], roleGrants: [], rolesMeta: {}, functions: [] }
   } = result;
 
   const tablesMap = new Map();
@@ -240,7 +213,9 @@ function parseKesContent(rawText, fileName, options = {}) {
       schema: t.schema || defaultSchema,
       name: t.name,
       isView: Boolean(t.isView),
+      securityInvoker: Boolean(t.securityInvoker),
       rlsEnabled: rlsTables.has(idLower) || rlsTables.has(t.name.toLowerCase()),
+      forceRls: forceRlsTables.has(idLower) || forceRlsTables.has(t.name.toLowerCase()),
       policyCount: policyCounts.get(idLower) || policyCounts.get(t.name.toLowerCase()) || 0,
       columns: cols
     };
@@ -251,7 +226,7 @@ function parseKesContent(rawText, fileName, options = {}) {
   }
 
   const relations = [];
-  const healthIssues = [];
+  const initialIssues = [];
   const isSqlDialect = Boolean(SQL_DIALECT_META[dialect]);
 
   for (const r of rawRelations) {
@@ -269,16 +244,18 @@ function parseKesContent(rawText, fileName, options = {}) {
 
     if (!toTbl) {
       broken = true;
-      healthIssues.push({
+      initialIssues.push({
         severity: "error",
+        category: "schema",
         table: fromId,
         msg: `FK ${fromId}.${r.fromCol} references missing table '${toId}'.`,
         fixSql: isSqlDialect ? `CREATE TABLE ${toId} (\n    ${r.toCol} INT PRIMARY KEY\n);` : ""
       });
     } else if (!toTbl.columns.some((c) => c.name === r.toCol)) {
       broken = true;
-      healthIssues.push({
+      initialIssues.push({
         severity: "error",
+        category: "schema",
         table: fromId,
         msg: `FK ${fromId}.${r.fromCol} references missing column '${toId}.${r.toCol}'.`,
         fixSql: ""
@@ -306,62 +283,17 @@ function parseKesContent(rawText, fileName, options = {}) {
     });
   }
 
-  const anyRlsUsed = rlsTables.size > 0;
-  for (const tbl of tablesMap.values()) {
-    if (tbl.isView) continue;
+  const { healthScore, healthIssues } = auditSchema({
+    dialect,
+    isSqlDialect,
+    tablesMap,
+    relations,
+    indexes,
+    rlsTables,
+    securityModel,
+    initialIssues
+  });
 
-    if (!tbl.columns.some((c) => c.pk)) {
-      healthIssues.push({
-        severity: "warn",
-        table: tbl.id,
-        msg: `Table '${tbl.id}' has no Primary Key.`,
-        fixSql: isSqlDialect ? `ALTER TABLE ${tbl.id} ADD PRIMARY KEY (${tbl.columns[0]?.name || "id"});` : ""
-      });
-    }
-
-    for (const col of tbl.columns) {
-      if (col.fk && !col.indexed) {
-        const idxName = `idx_${tbl.name}_${col.name}`.replace(/[^A-Za-z0-9_]/g, "_");
-        healthIssues.push({
-          severity: "warn",
-          table: tbl.id,
-          msg: `Foreign key '${tbl.id}.${col.name}' has no explicit index (can slow JOINs/deletes).`,
-          fixSql: isSqlDialect ? `CREATE INDEX ${idxName} ON ${tbl.id} (${col.name});` : ""
-        });
-      }
-    }
-
-    if (dialect === "postgres" && anyRlsUsed && !tbl.rlsEnabled && tbl.schema === "public") {
-      healthIssues.push({
-        severity: "warn",
-        table: tbl.id,
-        msg: `Public table '${tbl.id}' does not have Row-Level Security (RLS) enabled.`,
-        fixSql: `ALTER TABLE ${tbl.id} ENABLE ROW LEVEL SECURITY;`
-      });
-    }
-
-    if (dialect === "postgres" && tbl.rlsEnabled && tbl.policyCount === 0) {
-      healthIssues.push({
-        severity: "warn",
-        table: tbl.id,
-        msg: `Table '${tbl.id}' has RLS enabled but 0 policies (all non-service roles are blocked).`,
-        fixSql: `CREATE POLICY "Allow authenticated read on ${tbl.name}" ON ${tbl.id} FOR SELECT TO authenticated USING (true);`
-      });
-    }
-  }
-
-  const cycles = detectCircularDeps(relations);
-  for (const cycle of cycles) {
-    healthIssues.push({
-      severity: "warn",
-      table: cycle.split(" -> ")[0],
-      msg: `Circular foreign key dependency detected: ${cycle}`,
-      fixSql: ""
-    });
-  }
-
-  const penalty = healthIssues.reduce((sum, i) => sum + (i.severity === "error" ? 18 : 6), 0);
-  const healthScore = Math.max(0, 100 - penalty);
   const schemas = Array.from(new Set(Array.from(tablesMap.values()).map((t) => t.schema)));
 
   return {
@@ -376,7 +308,10 @@ function parseKesContent(rawText, fileName, options = {}) {
     schemas,
     tables: Array.from(tablesMap.values()),
     relations,
+    indexes,
     enums: Array.from(enums.values()),
+    availableRoles: listAvailableRoles(securityModel),
+    securityModel,
     healthScore,
     healthIssues,
     savedLayout
@@ -473,6 +408,19 @@ function computeSchemaDiff(oldSchema, newSchema) {
     }
   }
 
+  const hasStaticErrors = (newSchema.healthIssues || []).some((i) => i.severity === "error");
+  const verificationStatus = [
+    { id: "generated", label: "Generated, not tested", state: "info" },
+    {
+      id: "static",
+      label: hasStaticErrors ? "Static validation: Errors found" : "Static validation passed",
+      state: hasStaticErrors ? "fail" : "pass"
+    },
+    { id: "sandbox", label: "Applied in test DB: Not verified", state: "unverified" },
+    { id: "integrity", label: "Data integrity checks: Not verified", state: "unverified" },
+    { id: "prod", label: "Production compatibility not verified", state: "warn" }
+  ];
+
   return {
     addedTables,
     removedTables,
@@ -481,7 +429,8 @@ function computeSchemaDiff(oldSchema, newSchema) {
       migrationLines.length > 1
         ? migrationLines.join("\n")
         : "-- No structural schema differences compared to Git HEAD.",
-    migrationRisks
+    migrationRisks,
+    verificationStatus
   };
 }
 
