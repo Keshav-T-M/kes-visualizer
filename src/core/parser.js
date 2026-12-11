@@ -38,9 +38,7 @@ function detectDialect(rawText, fileName = "") {
 function convertSourceToKes(rawText, fileName) {
   const trimmed = String(rawText || "").trim();
   const firstLine = (trimmed.split(/\r?\n/)[0] || "").trim();
-  if (/^(?:--|\/\/|#)\s*@kes-dialect\s*:/i.test(firstLine)) {
-    return trimmed + "\n";
-  }
+  if (/^(?:--|\/\/|#)\s*@kes-dialect\s*:/i.test(firstLine)) return trimmed + "\n";
   const dialect = detectDialect(trimmed, fileName);
   const prefix = getCommentPrefix(dialect);
   return `${prefix} @kes-dialect: ${dialect}\n${trimmed}\n`;
@@ -70,15 +68,10 @@ function insertColumnIntoKes(rawText, dialect, tableId, colDef) {
       "i"
     );
     const m = regex.exec(rawText);
-    if (!m) {
-      return appendSnippetBeforeLayout(rawText, `ALTER TABLE ${tableId} ADD COLUMN ${colDef};`);
-    }
+    if (!m) return appendSnippetBeforeLayout(rawText, `ALTER TABLE ${tableId} ADD COLUMN ${colDef};`);
 
     const openIdx = m.index + m[0].length - 1;
-    let depth = 0;
-    let closeIdx = -1;
-    let inSingle = false;
-
+    let depth = 0, closeIdx = -1, inSingle = false;
     for (let i = openIdx; i < rawText.length; i++) {
       const ch = rawText[i];
       if (ch === "'" && rawText[i - 1] !== "\\") inSingle = !inSingle;
@@ -86,10 +79,7 @@ function insertColumnIntoKes(rawText, dialect, tableId, colDef) {
         if (ch === "(") depth++;
         else if (ch === ")") {
           depth--;
-          if (depth === 0) {
-            closeIdx = i;
-            break;
-          }
+          if (depth === 0) { closeIdx = i; break; }
         }
       }
     }
@@ -121,9 +111,7 @@ function parseKesContent(rawText, fileName, options = {}) {
   }
 
   const lines = trimmed.split(/\r?\n/);
-  const headerMatch = lines[0]
-    .trim()
-    .match(/^(?:--|\/\/|#)\s*@kes-dialect\s*:\s*([a-z0-9_]+)\s*$/i);
+  const headerMatch = lines[0].trim().match(/^(?:--|\/\/|#)\s*@kes-dialect\s*:\s*([a-z0-9_]+)\s*$/i);
 
   let dialect = null;
   let bodyLines = lines;
@@ -133,18 +121,11 @@ function parseKesContent(rawText, fileName, options = {}) {
     dialect = headerMatch[1].toLowerCase();
     bodyLines = lines.slice(1);
     if (!ALL_DIALECTS.has(dialect)) {
-      return {
-        error:
-          `Unsupported dialect '${dialect}'. Supported dialects: ` +
-          Array.from(ALL_DIALECTS).join(", ") + "."
-      };
+      return { error: `Unsupported dialect '${dialect}'. Supported dialects: ${Array.from(ALL_DIALECTS).join(", ")}.` };
     }
   } else if (allowAutoDetect) {
     dialect = detectDialect(trimmed, fileName);
-    extraDiagnostics.push({
-      category: "info",
-      summary: `Existing source mode: auto-detected dialect '${dialect}'.`
-    });
+    extraDiagnostics.push({ category: "info", summary: `Existing source mode: auto-detected dialect '${dialect}'.` });
   } else {
     return {
       error:
@@ -154,14 +135,8 @@ function parseKesContent(rawText, fileName, options = {}) {
   }
 
   const savedLayout = options.sidecarLayout || extractSavedLayout(rawText);
-  const bodyWithoutLayout = bodyLines
-    .filter((l) => !LAYOUT_LINE_REGEX.test(l.trim()))
-    .join("\n")
-    .trim();
-
-  if (!bodyWithoutLayout) {
-    return { error: "No schema definitions found after the dialect header." };
-  }
+  const bodyWithoutLayout = bodyLines.filter((l) => !LAYOUT_LINE_REGEX.test(l.trim())).join("\n").trim();
+  if (!bodyWithoutLayout) return { error: "No schema definitions found after the dialect header." };
 
   const result = SQL_DIALECT_META[dialect]
     ? parseSqlSchema(bodyWithoutLayout, dialect)
@@ -181,6 +156,9 @@ function parseKesContent(rawText, fileName, options = {}) {
     indexedCols,
     indexes = [],
     diagnostics = [],
+    tableComments = new Map(),
+    columnComments = new Map(),
+    triggers = [],
     securityModel = { policies: [], privileges: [], defaultPrivileges: [], roleGrants: [], rolesMeta: {}, functions: [] }
   } = result;
 
@@ -200,8 +178,16 @@ function parseKesContent(rawText, fileName, options = {}) {
         indexedCols.has(`${idLower}.${c.name.toLowerCase()}`) ||
         indexedCols.has(`${t.name.toLowerCase()}.${c.name.toLowerCase()}`);
 
+      const colComment =
+        columnComments.get(`${idLower}.${c.name.toLowerCase()}`) ||
+        columnComments.get(`${t.name.toLowerCase()}.${c.name.toLowerCase()}`) ||
+        "";
+
       return {
         ...c,
+        defaultVal: c.defaultVal || "",
+        checkExpr: c.checkExpr || "",
+        comment: colComment,
         indexed: isIndexed,
         isEnum: Boolean(enumInfo),
         enumValues: enumInfo ? enumInfo.values : null
@@ -212,6 +198,7 @@ function parseKesContent(rawText, fileName, options = {}) {
       id,
       schema: t.schema || defaultSchema,
       name: t.name,
+      comment: tableComments.get(idLower) || tableComments.get(t.name.toLowerCase()) || "",
       isView: Boolean(t.isView),
       securityInvoker: Boolean(t.securityInvoker),
       rlsEnabled: rlsTables.has(idLower) || rlsTables.has(t.name.toLowerCase()),
@@ -272,15 +259,7 @@ function parseKesContent(rawText, fileName, options = {}) {
       }
     }
 
-    relations.push({
-      fromId,
-      fromCol: r.fromCol,
-      toId,
-      toCol: r.toCol,
-      onDelete: r.onDelete || "",
-      cardinality,
-      broken
-    });
+    relations.push({ fromId, fromCol: r.fromCol, toId, toCol: r.toCol, onDelete: r.onDelete || "", cardinality, broken });
   }
 
   const { healthScore, healthIssues } = auditSchema({
@@ -309,6 +288,7 @@ function parseKesContent(rawText, fileName, options = {}) {
     tables: Array.from(tablesMap.values()),
     relations,
     indexes,
+    triggers,
     enums: Array.from(enums.values()),
     availableRoles: listAvailableRoles(securityModel),
     securityModel,
@@ -322,9 +302,7 @@ function computeSchemaDiff(oldSchema, newSchema) {
   const oldMap = new Map(oldSchema.tables.map((t) => [t.id, t]));
   const newMap = new Map(newSchema.tables.map((t) => [t.id, t]));
 
-  const addedTables = [];
-  const removedTables = [];
-  const tableDiffs = {};
+  const addedTables = [], removedTables = [], tableDiffs = {};
   const migrationLines = [`-- Auto-generated Migration SQL (${newSchema.dialectLabel})`];
   const migrationRisks = [];
 
@@ -349,10 +327,7 @@ function computeSchemaDiff(oldSchema, newSchema) {
         addedCols.push(cName);
         migrationLines.push(`ALTER TABLE ${id} ADD COLUMN ${cName} ${cObj.type}${cObj.notNull ? " NOT NULL" : ""};`);
         if (cObj.notNull) {
-          migrationRisks.push({
-            level: "high",
-            msg: `LOCK / FAILURE RISK: Adding NOT NULL column '${id}.${cName}' without a DEFAULT fails on non-empty tables.`
-          });
+          migrationRisks.push({ level: "high", msg: `LOCK / FAILURE RISK: Adding NOT NULL column '${id}.${cName}' without a DEFAULT fails on non-empty tables.` });
         }
       } else if (prev.type !== cObj.type || prev.notNull !== cObj.notNull) {
         modifiedCols.push({ name: cName, oldType: prev.type, newType: cObj.type });
@@ -362,10 +337,7 @@ function computeSchemaDiff(oldSchema, newSchema) {
               ? `ALTER TABLE ${id} ALTER COLUMN ${cName} TYPE ${cObj.type};`
               : `ALTER TABLE ${id} MODIFY COLUMN ${cName} ${cObj.type};`
           );
-          migrationRisks.push({
-            level: "high",
-            msg: `TABLE REWRITE RISK: Changing '${id}.${cName}' from ${prev.type} to ${cObj.type} acquires an ACCESS EXCLUSIVE lock.`
-          });
+          migrationRisks.push({ level: "high", msg: `TABLE REWRITE RISK: Changing '${id}.${cName}' from ${prev.type} to ${cObj.type} acquires an ACCESS EXCLUSIVE lock.` });
         }
         if (!prev.notNull && cObj.notNull) {
           migrationLines.push(
@@ -373,10 +345,7 @@ function computeSchemaDiff(oldSchema, newSchema) {
               ? `ALTER TABLE ${id} ALTER COLUMN ${cName} SET NOT NULL;`
               : `ALTER TABLE ${id} MODIFY COLUMN ${cName} ${cObj.type} NOT NULL;`
           );
-          migrationRisks.push({
-            level: "warn",
-            msg: `VALIDATION LOCK: Setting NOT NULL on '${id}.${cName}' scans the whole table unless pre-validated with CHECK NOT VALID.`
-          });
+          migrationRisks.push({ level: "warn", msg: `VALIDATION LOCK: Setting NOT NULL on '${id}.${cName}' scans the whole table unless pre-validated with CHECK NOT VALID.` });
         }
       }
     }
@@ -385,10 +354,7 @@ function computeSchemaDiff(oldSchema, newSchema) {
       if (!newCols.has(cName)) {
         removedCols.push(cName);
         migrationLines.push(`ALTER TABLE ${id} DROP COLUMN ${cName};`);
-        migrationRisks.push({
-          level: "high",
-          msg: `DATA LOSS RISK: Dropping column '${id}.${cName}' breaks running app instances still reading this column.`
-        });
+        migrationRisks.push({ level: "high", msg: `DATA LOSS RISK: Dropping column '${id}.${cName}' breaks running app instances still reading this column.` });
       }
     }
 
@@ -401,21 +367,14 @@ function computeSchemaDiff(oldSchema, newSchema) {
     if (!newMap.has(id)) {
       removedTables.push(id);
       migrationLines.push(`DROP TABLE ${id};`);
-      migrationRisks.push({
-        level: "high",
-        msg: `DESTRUCTIVE CHANGE: Dropping table '${id}' permanently destroys all rows.`
-      });
+      migrationRisks.push({ level: "high", msg: `DESTRUCTIVE CHANGE: Dropping table '${id}' permanently destroys all rows.` });
     }
   }
 
   const hasStaticErrors = (newSchema.healthIssues || []).some((i) => i.severity === "error");
   const verificationStatus = [
     { id: "generated", label: "Generated, not tested", state: "info" },
-    {
-      id: "static",
-      label: hasStaticErrors ? "Static validation: Errors found" : "Static validation passed",
-      state: hasStaticErrors ? "fail" : "pass"
-    },
+    { id: "static", label: hasStaticErrors ? "Static validation: Errors found" : "Static validation passed", state: hasStaticErrors ? "fail" : "pass" },
     { id: "sandbox", label: "Applied in test DB: Not verified", state: "unverified" },
     { id: "integrity", label: "Data integrity checks: Not verified", state: "unverified" },
     { id: "prod", label: "Production compatibility not verified", state: "warn" }
@@ -425,10 +384,7 @@ function computeSchemaDiff(oldSchema, newSchema) {
     addedTables,
     removedTables,
     tableDiffs,
-    migrationSql:
-      migrationLines.length > 1
-        ? migrationLines.join("\n")
-        : "-- No structural schema differences compared to Git HEAD.",
+    migrationSql: migrationLines.length > 1 ? migrationLines.join("\n") : "-- No structural schema differences compared to Git HEAD.",
     migrationRisks,
     verificationStatus
   };

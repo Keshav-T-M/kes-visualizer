@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="{{STYLE_URI}}" />
   <link rel="stylesheet" href="{{PILLAR1_CSS_URI}}" />
   <link rel="stylesheet" href="{{PILLAR2_CSS_URI}}" />
+  <link rel="stylesheet" href="{{PILLAR3_CSS_URI}}" />
 </head>
 <body>
   <header class="toolbar">
@@ -214,8 +215,8 @@
             <button id="btnCopyImportQuery" type="button">Copy Read-Only Query</button>
           </div>
           <pre id="importQueryPreview" class="compact-pre"></pre>
-          <label class="field-lbl">2. Paste JSON (or SQLite DDL) result here:</label>
-          <textarea id="importResultInput" rows="6" placeholder="Paste JSON output from your database here..."></textarea>
+          <label class="field-lbl">2. Paste JSON (or SQLite DDL / database.types.ts) result here:</label>
+          <textarea id="importResultInput" rows="6" placeholder="Paste JSON output from your database or database.types.ts here..."></textarea>
         </div>
         <div class="modal-actions">
           <button id="btnImportReplace" type="button">Replace Current .kes</button>
@@ -264,5 +265,6 @@
   <script nonce="{{NONCE}}" src="{{SCRIPT_URI}}"></script>
   <script nonce="{{NONCE}}" src="{{PILLAR1_JS_URI}}"></script>
   <script nonce="{{NONCE}}" src="{{PILLAR2_JS_URI}}"></script>
+  <script nonce="{{NONCE}}" src="{{PILLAR3_JS_URI}}"></script>
 </body>
 </html>

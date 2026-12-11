@@ -25,10 +25,12 @@ function buildWebviewHtml(extensionUri, webview) {
     .replace(/{{STYLE_URI}}/g, uriOf("webview", "style.css"))
     .replace(/{{PILLAR1_CSS_URI}}/g, uriOf("webview", "pillar1.css"))
     .replace(/{{PILLAR2_CSS_URI}}/g, uriOf("webview", "pillar2.css"))
+    .replace(/{{PILLAR3_CSS_URI}}/g, uriOf("webview", "pillar3.css"))
     .replace(/{{GEN_URI}}/g, uriOf("webview", "generators.js"))
     .replace(/{{SCRIPT_URI}}/g, uriOf("webview", "app.js"))
     .replace(/{{PILLAR1_JS_URI}}/g, uriOf("webview", "pillar1Ui.js"))
-    .replace(/{{PILLAR2_JS_URI}}/g, uriOf("webview", "pillar2Ui.js"));
+    .replace(/{{PILLAR2_JS_URI}}/g, uriOf("webview", "pillar2Ui.js"))
+    .replace(/{{PILLAR3_JS_URI}}/g, uriOf("webview", "pillar3Ui.js"));
 }
 
 function bindDocumentToWebview(extensionUri, document, webviewPanel, session) {
@@ -80,9 +82,7 @@ class KesEditorProvider {
 }
 
 async function resolveTargetDocument(resourceUri) {
-  if (resourceUri instanceof vscode.Uri) {
-    return vscode.workspace.openTextDocument(resourceUri);
-  }
+  if (resourceUri instanceof vscode.Uri) return vscode.workspace.openTextDocument(resourceUri);
   const active = vscode.window.activeTextEditor?.document;
   if (active) return active;
   vscode.window.showWarningMessage("Open a .sql, .prisma, Drizzle .ts, SQLAlchemy .py, or .kes file first.");
@@ -92,7 +92,6 @@ async function resolveTargetDocument(resourceUri) {
 async function openExistingFileInVisualizer(context, resourceUri, readOnly = false) {
   const document = await resolveTargetDocument(resourceUri);
   if (!document) return;
-
   const fileName = path.basename(document.fileName);
   const panel = vscode.window.createWebviewPanel(
     "kes.existingViewer",
@@ -111,7 +110,6 @@ async function openExistingFileInVisualizer(context, resourceUri, readOnly = fal
 async function convertActiveFileToKes(resourceUri) {
   const document = await resolveTargetDocument(resourceUri);
   if (!document) return;
-
   const fileName = path.basename(document.fileName);
   const base = path.basename(fileName, path.extname(fileName));
   const kesText = convertSourceToKes(document.getText(), fileName);
@@ -128,8 +126,4 @@ async function convertActiveFileToKes(resourceUri) {
   await vscode.commands.executeCommand("vscode.openWith", saveUri, "kes.schemaViewer");
 }
 
-module.exports = {
-  KesEditorProvider,
-  openExistingFileInVisualizer,
-  convertActiveFileToKes
-};
+module.exports = { KesEditorProvider, openExistingFileInVisualizer, convertActiveFileToKes };

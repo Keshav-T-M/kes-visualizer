@@ -1,0 +1,49 @@
+.p3-check-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 7px;
+}
+
+.p3-check-card {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #0f172a;
+  border-left: 3px solid #64748b;
+  font-size: 11.5px;
+}
+
+.p3-check-card.pass { border-left-color: #22c55e; }
+.p3-check-card.warn { border-left-color: #f59e0b; }
+.p3-check-card.fail { border-left-color: #ef4444; }
+
+.p3-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 36vh;
+  overflow-y: auto;
+}
+
+.p3-hit-row {
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: #0f172a;
+  border: 1px solid #334155;
+  font-size: 11.5px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.p3-hit-file {
+  color: #38bdf8;
+  font-weight: 700;
+}
+
+.table-card.p3-query-read {
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.55);
+}
+
+.table-card.p3-query-write {
+  border-color: #f97316;
+  box-shadow: 0 0 0 3px rgba(249, 115, 22, 0.6);
+}

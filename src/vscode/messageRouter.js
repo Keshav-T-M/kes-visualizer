@@ -18,6 +18,14 @@ const {
   computeLayoutDiff
 } = require("../core/layout");
 const { analyzeEffectivePermissions } = require("../core/security");
+const {
+  supabaseTypesToKes,
+  compareSchemaWithTsTypes,
+  compareSchemaWithOrm
+} = require("../core/drift");
+const { generatePrReviewMarkdown } = require("../core/prReview");
+const { generateMarkdownDocs, generateHtmlDataDictionary } = require("../core/docs");
+const { analyzeQueryImpact, scanWorkspaceReferences } = require("../core/impact");
 
 function execGit(args, cwd) {
   return new Promise((resolve, reject) => {
@@ -42,9 +50,16 @@ async function replaceDocumentText(document, newText) {
 }
 
 function attachMessageRouter(document, webview, session, onRefresh) {
+  let lastTsDrift = null;
+
   return webview.onDidReceiveMessage(async (msg) => {
     const isReadOnly = Boolean(session.readOnly);
     const isExistingSource = session.sourceMode === "existing";
+
+    const getCurrentSchema = () =>
+      parseKesContent(document.getText(), path.basename(document.fileName), {
+        allowAutoDetect: isExistingSource
+      });
 
     if (msg.type === "ready") {
       onRefresh();
@@ -52,20 +67,11 @@ function attachMessageRouter(document, webview, session, onRefresh) {
       if (isExistingSource) {
         await vscode.window.showTextDocument(document, { viewColumn: vscode.ViewColumn.Beside });
       } else {
-        await vscode.commands.executeCommand(
-          "vscode.openWith",
-          document.uri,
-          "default",
-          vscode.ViewColumn.Beside
-        );
+        await vscode.commands.executeCommand("vscode.openWith", document.uri, "default", vscode.ViewColumn.Beside);
       }
     } else if (msg.type === "analyzePermissions") {
-      const parsed = parseKesContent(document.getText(), path.basename(document.fileName), {
-        allowAutoDetect: isExistingSource
-      });
-      if (parsed.error) {
-        return webview.postMessage({ type: "permissionAnalysisResult", payload: { error: parsed.error } });
-      }
+      const parsed = getCurrentSchema();
+      if (parsed.error) return webview.postMessage({ type: "permissionAnalysisResult", payload: { error: parsed.error } });
       const report = analyzeEffectivePermissions(parsed, {
         tableId: msg.tableId,
         role: msg.role,
@@ -73,38 +79,131 @@ function attachMessageRouter(document, webview, session, onRefresh) {
         assumeSupabaseDefaults: msg.assumeSupabaseDefaults
       });
       webview.postMessage({ type: "permissionAnalysisResult", payload: report });
-    } else if (msg.type === "saveLayout") {
+    }
+    // --- Pillar 3 Routes ---
+    else if (msg.type === "pickTsTypesForDrift") {
+      const picked = await vscode.window.showOpenDialog({
+        canSelectMany: false,
+        defaultUri: vscode.Uri.file(path.dirname(document.uri.fsPath)),
+        filters: { "TypeScript Types": ["ts", "d.ts"] },
+        openLabel: "Compare database.types.ts"
+      });
+      if (!picked || !picked[0]) return;
+      const tsText = fs.readFileSync(picked[0].fsPath, "utf8");
+      const schema = getCurrentSchema();
+      if (schema.error) return webview.postMessage({ type: "tsDriftResult", payload: { error: schema.error } });
+      const drift = compareSchemaWithTsTypes(schema, tsText);
+      drift.file = path.basename(picked[0].fsPath);
+      lastTsDrift = drift;
+      webview.postMessage({ type: "tsDriftResult", payload: drift });
+    } else if (msg.type === "compareTsTypesText") {
+      const schema = getCurrentSchema();
+      if (schema.error) return webview.postMessage({ type: "tsDriftResult", payload: { error: schema.error } });
+      const drift = compareSchemaWithTsTypes(schema, msg.tsText || "");
+      drift.file = "pasted database.types.ts";
+      lastTsDrift = drift;
+      webview.postMessage({ type: "tsDriftResult", payload: drift });
+    } else if (msg.type === "importSupabaseTypes") {
+      try {
+        const kesContent = supabaseTypesToKes(msg.tsText || "");
+        if (msg.replaceCurrent) {
+          if (isReadOnly) {
+            return webview.postMessage({ type: "toast", text: "Read-Only Mode: use 'Save as New .kes' instead.", isError: true });
+          }
+          await replaceDocumentText(document, kesContent);
+          webview.postMessage({ type: "toast", text: "Imported Supabase database.types.ts into current file." });
+        } else {
+          const defaultUri = vscode.Uri.file(path.join(path.dirname(document.uri.fsPath), "supabase_types.kes"));
+          const saveUri = await vscode.window.showSaveDialog({ defaultUri, filters: { "KES Schema": ["kes"] } });
+          if (!saveUri) return;
+          fs.writeFileSync(saveUri.fsPath, kesContent, "utf8");
+          await vscode.commands.executeCommand("vscode.openWith", saveUri, "kes.schemaViewer");
+        }
+      } catch (err) {
+        webview.postMessage({ type: "toast", text: `TS Import failed: ${err.message}`, isError: true });
+      }
+    } else if (msg.type === "pickOrmForDrift") {
+      const picked = await vscode.window.showOpenDialog({
+        canSelectMany: false,
+        defaultUri: vscode.Uri.file(path.dirname(document.uri.fsPath)),
+        filters: { "ORM / Schema Files": ["prisma", "ts", "py", "kes", "sql"] },
+        openLabel: "Compare ORM File"
+      });
+      if (!picked || !picked[0]) return;
+      const baseSchema = getCurrentSchema();
+      if (baseSchema.error) return webview.postMessage({ type: "ormDriftResult", payload: { error: baseSchema.error } });
+      const ormText = fs.readFileSync(picked[0].fsPath, "utf8");
+      const ormSchema = parseKesContent(ormText, path.basename(picked[0].fsPath), { allowAutoDetect: true });
+      if (ormSchema.error) return webview.postMessage({ type: "ormDriftResult", payload: { error: ormSchema.error } });
+      const report = compareSchemaWithOrm(baseSchema, ormSchema);
+      webview.postMessage({ type: "ormDriftResult", payload: report });
+    } else if (msg.type === "generatePrReview") {
+      const schema = getCurrentSchema();
+      if (schema.error) return webview.postMessage({ type: "prReviewResult", payload: { error: schema.error } });
+      let diff = null;
+      let gitNote = "";
+      try {
+        const fsPath = document.uri.fsPath;
+        const repoRoot = (await execGit(["rev-parse", "--show-toplevel"], path.dirname(fsPath))).trim();
+        const relPath = path.relative(repoRoot, fsPath).replace(/\\/g, "/");
+        const prevContent = await execGit(["show", `HEAD:${relPath}`], repoRoot);
+        const oldSchema = parseKesContent(prevContent, path.basename(fsPath), { allowAutoDetect: isExistingSource });
+        if (!oldSchema.error) diff = computeSchemaDiff(oldSchema, schema);
+      } catch {
+        gitNote = "_Not committed in Git HEAD yet — reviewing full current schema._";
+      }
+      const markdown = generatePrReviewMarkdown({ schema, diff, tsDrift: lastTsDrift, gitNote });
+      webview.postMessage({ type: "prReviewResult", payload: { markdown } });
+    } else if (msg.type === "generateDocs") {
+      const schema = getCurrentSchema();
+      if (schema.error) return webview.postMessage({ type: "toast", text: schema.error, isError: true });
+      const fmt = msg.format === "html" ? "html" : "md";
+      const content = fmt === "html" ? generateHtmlDataDictionary(schema) : generateMarkdownDocs(schema);
+      if (msg.saveToFile) {
+        const baseName = path.basename(document.fileName, path.extname(document.fileName));
+        const defaultUri = vscode.Uri.file(path.join(path.dirname(document.uri.fsPath), `${baseName}_dictionary.${fmt}`));
+        const saveUri = await vscode.window.showSaveDialog({
+          defaultUri,
+          filters: fmt === "html" ? { "HTML Data Dictionary": ["html"] } : { "Markdown Docs": ["md"] }
+        });
+        if (!saveUri) return;
+        fs.writeFileSync(saveUri.fsPath, content, "utf8");
+        webview.postMessage({ type: "toast", text: `Saved ${path.basename(saveUri.fsPath)}` });
+      } else {
+        webview.postMessage({ type: "docsResult", payload: { format: fmt, content } });
+      }
+    } else if (msg.type === "analyzeQueryImpact") {
+      const schema = getCurrentSchema();
+      if (schema.error) return webview.postMessage({ type: "queryImpactResult", payload: { error: schema.error } });
+      const impact = analyzeQueryImpact(schema, msg.query || "");
+      webview.postMessage({ type: "queryImpactResult", payload: impact });
+    } else if (msg.type === "scanRenameImpact") {
+      const wsFolder = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath || path.dirname(document.uri.fsPath);
+      const matches = scanWorkspaceReferences(wsFolder, msg.tableName, msg.columnName);
+      webview.postMessage({
+        type: "renameImpactResult",
+        payload: { tableName: msg.tableName, columnName: msg.columnName, root: path.basename(wsFolder), matches }
+      });
+    }
+    // --- Existing Pillar 1 & Core Routes ---
+    else if (msg.type === "saveLayout") {
       try {
         if (isExistingSource) {
           const savedPath = writeSidecarLayout(document.uri.fsPath, msg.layout || {});
           session.sidecarActive = true;
-          webview.postMessage({
-            type: "toast",
-            text: `Saved layout to sidecar ${path.basename(savedPath)} (original source untouched).`
-          });
+          webview.postMessage({ type: "toast", text: `Saved layout to sidecar ${path.basename(savedPath)} (original source untouched).` });
           onRefresh();
         } else {
-          const updated = upsertLayoutComment(
-            document.getText(),
-            msg.dialect || "postgres",
-            msg.layout || {}
-          );
+          const updated = upsertLayoutComment(document.getText(), msg.dialect || "postgres", msg.layout || {});
           await replaceDocumentText(document, updated);
-          webview.postMessage({
-            type: "toast",
-            text: "Deterministic layout saved inside .kes file."
-          });
+          webview.postMessage({ type: "toast", text: "Deterministic layout saved inside .kes file." });
         }
       } catch (err) {
         webview.postMessage({ type: "toast", text: `Save failed: ${err.message}`, isError: true });
       }
     } else if (msg.type === "appendSnippet") {
       if (isReadOnly) {
-        return webview.postMessage({
-          type: "toast",
-          text: "Read-Only Mode: source file edits are disabled. Convert to .kes or open in edit mode.",
-          isError: true
-        });
+        return webview.postMessage({ type: "toast", text: "Read-Only Mode: source edits disabled.", isError: true });
       }
       try {
         const updated = appendSnippetBeforeLayout(document.getText(), msg.snippet);
@@ -115,19 +214,10 @@ function attachMessageRouter(document, webview, session, onRefresh) {
       }
     } else if (msg.type === "addColumnToTable") {
       if (isReadOnly) {
-        return webview.postMessage({
-          type: "toast",
-          text: "Read-Only Mode: adding columns to the original file is disabled.",
-          isError: true
-        });
+        return webview.postMessage({ type: "toast", text: "Read-Only Mode: adding columns is disabled.", isError: true });
       }
       try {
-        const updated = insertColumnIntoKes(
-          document.getText(),
-          msg.dialect,
-          msg.tableId,
-          msg.colDef
-        );
+        const updated = insertColumnIntoKes(document.getText(), msg.dialect, msg.tableId, msg.colDef);
         await replaceDocumentText(document, updated);
         webview.postMessage({ type: "toast", text: `Added column to '${msg.tableId}'.` });
       } catch (err) {
@@ -137,29 +227,18 @@ function attachMessageRouter(document, webview, session, onRefresh) {
       const base = path.basename(document.fileName, path.extname(document.fileName));
       const kesContent = convertSourceToKes(document.getText(), path.basename(document.fileName));
       const defaultUri = vscode.Uri.file(path.join(path.dirname(document.uri.fsPath), `${base}.kes`));
-      const saveUri = await vscode.window.showSaveDialog({
-        defaultUri,
-        filters: { "KES Schema": ["kes"] },
-        title: "Save Native .kes Copy (Original File Preserved)"
-      });
+      const saveUri = await vscode.window.showSaveDialog({ defaultUri, filters: { "KES Schema": ["kes"] }, title: "Save Native .kes Copy" });
       if (!saveUri) return;
       fs.writeFileSync(saveUri.fsPath, kesContent, "utf8");
       await vscode.commands.executeCommand("vscode.openWith", saveUri, "kes.schemaViewer");
     } else if (msg.type === "requestLayoutDiff") {
       try {
         const fsPath = document.uri.fsPath;
-        const currentLayout = isExistingSource
-          ? readSidecarLayout(fsPath) || {}
-          : extractSavedLayout(document.getText()) || {};
-        const recovery = isExistingSource
-          ? { found: Boolean(readSidecarLayout(fsPath)), valid: true }
-          : recoverLayout(document.getText());
-
-        let oldLayout = {};
-        let gitNote = "";
+        const currentLayout = isExistingSource ? readSidecarLayout(fsPath) || {} : extractSavedLayout(document.getText()) || {};
+        const recovery = isExistingSource ? { found: Boolean(readSidecarLayout(fsPath)), valid: true } : recoverLayout(document.getText());
+        let oldLayout = {}, gitNote = "";
         try {
-          const dir = path.dirname(fsPath);
-          const repoRoot = (await execGit(["rev-parse", "--show-toplevel"], dir)).trim();
+          const repoRoot = (await execGit(["rev-parse", "--show-toplevel"], path.dirname(fsPath))).trim();
           const targetPath = isExistingSource ? `${fsPath}.kes.json` : fsPath;
           const relPath = path.relative(repoRoot, targetPath).replace(/\\/g, "/");
           const prevText = await execGit(["show", `HEAD:${relPath}`], repoRoot);
@@ -167,7 +246,6 @@ function attachMessageRouter(document, webview, session, onRefresh) {
         } catch {
           gitNote = "No committed Git HEAD layout found; showing current saved layout state.";
         }
-
         const diff = computeLayoutDiff(oldLayout, currentLayout);
         webview.postMessage({ type: "layoutDiffResult", payload: { diff, recovery, gitNote } });
       } catch (err) {
@@ -176,47 +254,28 @@ function attachMessageRouter(document, webview, session, onRefresh) {
     } else if (msg.type === "createKesFile") {
       const defaultName = msg.suggestedName || "imported_schema.kes";
       const defaultUri = vscode.Uri.file(path.join(path.dirname(document.uri.fsPath), defaultName));
-      const saveUri = await vscode.window.showSaveDialog({
-        defaultUri,
-        filters: { "KES Schema": ["kes"] }
-      });
+      const saveUri = await vscode.window.showSaveDialog({ defaultUri, filters: { "KES Schema": ["kes"] } });
       if (!saveUri) return;
       fs.writeFileSync(saveUri.fsPath, msg.content, "utf8");
       await vscode.commands.executeCommand("vscode.openWith", saveUri, "kes.schemaViewer");
     } else if (msg.type === "replaceWithKes") {
-      if (isReadOnly) {
-        return webview.postMessage({
-          type: "toast",
-          text: "Read-Only Mode: use 'Save as New .kes' instead.",
-          isError: true
-        });
-      }
+      if (isReadOnly) return webview.postMessage({ type: "toast", text: "Read-Only Mode: use 'Save as New .kes' instead.", isError: true });
       await replaceDocumentText(document, msg.content);
       webview.postMessage({ type: "toast", text: "Imported schema into current file." });
     } else if (msg.type === "requestGitDiff") {
       try {
         const fsPath = document.uri.fsPath;
-        const dir = path.dirname(fsPath);
-        const repoRoot = (await execGit(["rev-parse", "--show-toplevel"], dir)).trim();
+        const repoRoot = (await execGit(["rev-parse", "--show-toplevel"], path.dirname(fsPath))).trim();
         const relPath = path.relative(repoRoot, fsPath).replace(/\\/g, "/");
         const prevContent = await execGit(["show", `HEAD:${relPath}`], repoRoot);
-
         const parseOpts = { allowAutoDetect: isExistingSource };
         const oldSchema = parseKesContent(prevContent, path.basename(fsPath), parseOpts);
         const newSchema = parseKesContent(document.getText(), path.basename(fsPath), parseOpts);
-        if (oldSchema.error || newSchema.error) {
-          throw new Error(oldSchema.error || newSchema.error);
-        }
-
+        if (oldSchema.error || newSchema.error) throw new Error(oldSchema.error || newSchema.error);
         const diff = computeSchemaDiff(oldSchema, newSchema);
         webview.postMessage({ type: "gitDiffResult", payload: diff });
       } catch (err) {
-        webview.postMessage({
-          type: "gitDiffResult",
-          payload: {
-            error: "Git diff unavailable (commit this file in Git first). " + err.message.split("\n")[0]
-          }
-        });
+        webview.postMessage({ type: "gitDiffResult", payload: { error: "Git diff unavailable (commit this file in Git first). " + err.message.split("\n")[0] } });
       }
     } else if (msg.type === "exportFile") {
       const baseName = path.basename(document.fileName, path.extname(document.fileName));
@@ -224,19 +283,16 @@ function attachMessageRouter(document, webview, session, onRefresh) {
         svg: { "SVG Vector Image": ["svg"] },
         png: { "PNG Image": ["png"] },
         mmd: { "Mermaid Diagram": ["mmd", "md"] },
-        sql: { "SQL Migration": ["sql"] }
+        sql: { "SQL Migration": ["sql"] },
+        md: { "Markdown": ["md"] },
+        html: { "HTML Document": ["html"] }
       };
       const ext = msg.format || "svg";
       const defaultUri = vscode.Uri.file(path.join(path.dirname(document.uri.fsPath), `${baseName}.${ext}`));
-      const saveUri = await vscode.window.showSaveDialog({
-        defaultUri,
-        filters: filterMap[ext] || { "All Files": ["*"] }
-      });
+      const saveUri = await vscode.window.showSaveDialog({ defaultUri, filters: filterMap[ext] || { "All Files": ["*"] } });
       if (!saveUri) return;
-
       if (ext === "png") fs.writeFileSync(saveUri.fsPath, Buffer.from(msg.content, "base64"));
       else fs.writeFileSync(saveUri.fsPath, msg.content, "utf8");
-
       webview.postMessage({ type: "toast", text: `Exported ${path.basename(saveUri.fsPath)}` });
     } else if (msg.type === "copyClipboard") {
       await vscode.env.clipboard.writeText(msg.text || "");
