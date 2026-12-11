@@ -68,11 +68,7 @@ async function replaceDocumentText(document, newText) {
 
 function attachMessageRouter(document, webview, session, onRefresh) {
   let lastTsDrift = null;
-  const envSnapshots = {
-    dev: null,
-    staging: null,
-    prod: null
-  };
+  const envSnapshots = { dev: null, staging: null, prod: null };
 
   return webview.onDidReceiveMessage(async (msg) => {
     const isReadOnly = Boolean(session.readOnly);
@@ -92,7 +88,13 @@ function attachMessageRouter(document, webview, session, onRefresh) {
     if (msg.type === "ready") {
       onRefresh();
     } else if (msg.type === "openSource") {
-      if (isExistingSource) {
+      if (session.isFolder) {
+        const previewDoc = await vscode.workspace.openTextDocument({
+          content: document.getText(),
+          language: "kes"
+        });
+        await vscode.window.showTextDocument(previewDoc, { viewColumn: vscode.ViewColumn.Beside });
+      } else if (isExistingSource) {
         await vscode.window.showTextDocument(document, { viewColumn: vscode.ViewColumn.Beside });
       } else {
         await vscode.commands.executeCommand("vscode.openWith", document.uri, "default", vscode.ViewColumn.Beside);
@@ -121,7 +123,7 @@ function attachMessageRouter(document, webview, session, onRefresh) {
       });
       webview.postMessage({ type: "sandboxVerifyResult", payload: report });
     } else if (msg.type === "assignEnvSnapshot") {
-      const slot = msg.slot; // "dev" | "staging" | "prod"
+      const slot = msg.slot;
       if (!["dev", "staging", "prod"].includes(slot)) return;
 
       let fileName = "";
@@ -170,7 +172,7 @@ function attachMessageRouter(document, webview, session, onRefresh) {
       );
       webview.postMessage({ type: "envCompareResult", payload: report });
     }
-    // --- Pillar 6: Advanced Daily SQL, Phased Migrations, Backfill, API & Tests ---
+    // --- Pillar 6 ---
     else if (msg.type === "generatePillar6") {
       const schema = getCurrentSchema();
       if (schema.error) {
@@ -188,7 +190,7 @@ function attachMessageRouter(document, webview, session, onRefresh) {
 
       webview.postMessage({ type: "pillar6Result", payload: { target: msg.target, kind: msg.kind, ...res } });
     }
-    // --- Pillar 5A Two-Way Visual Editing Routes ---
+    // --- Pillar 5A Two-Way Visual Editing ---
     else if (msg.type === "addForeignKey") {
       if (!guardWritable("adding a foreign key")) return;
       try {
@@ -235,7 +237,7 @@ function attachMessageRouter(document, webview, session, onRefresh) {
         webview.postMessage({ type: "toast", text: `Delete column failed: ${err.message}`, isError: true });
       }
     }
-    // --- Pillar 3 Routes ---
+    // --- Pillar 3 ---
     else if (msg.type === "pickTsTypesForDrift") {
       const picked = await vscode.window.showOpenDialog({
         canSelectMany: false,
@@ -294,15 +296,19 @@ function attachMessageRouter(document, webview, session, onRefresh) {
       const schema = getCurrentSchema();
       if (schema.error) return webview.postMessage({ type: "prReviewResult", payload: { error: schema.error } });
       let diff = null, gitNote = "";
-      try {
-        const fsPath = document.uri.fsPath;
-        const repoRoot = (await execGit(["rev-parse", "--show-toplevel"], path.dirname(fsPath))).trim();
-        const relPath = path.relative(repoRoot, fsPath).replace(/\\/g, "/");
-        const prevContent = await execGit(["show", `HEAD:${relPath}`], repoRoot);
-        const oldSchema = parseKesContent(prevContent, path.basename(fsPath), { allowAutoDetect: isExistingSource });
-        if (!oldSchema.error) diff = computeSchemaDiff(oldSchema, schema);
-      } catch {
-        gitNote = "_Not committed in Git HEAD yet — reviewing full current schema._";
+      if (!session.isFolder) {
+        try {
+          const fsPath = document.uri.fsPath;
+          const repoRoot = (await execGit(["rev-parse", "--show-toplevel"], path.dirname(fsPath))).trim();
+          const relPath = path.relative(repoRoot, fsPath).replace(/\\/g, "/");
+          const prevContent = await execGit(["show", `HEAD:${relPath}`], repoRoot);
+          const oldSchema = parseKesContent(prevContent, path.basename(fsPath), { allowAutoDetect: isExistingSource });
+          if (!oldSchema.error) diff = computeSchemaDiff(oldSchema, schema);
+        } catch {
+          gitNote = "_Not committed in Git HEAD yet — reviewing full current schema._";
+        }
+      } else {
+        gitNote = "_Merged folder view — reviewing combined schema snapshot._";
       }
       const markdown = generatePrReviewMarkdown({ schema, diff, tsDrift: lastTsDrift, gitNote });
       webview.postMessage({ type: "prReviewResult", payload: { markdown } });
@@ -411,6 +417,12 @@ function attachMessageRouter(document, webview, session, onRefresh) {
       await replaceDocumentText(document, msg.content);
       webview.postMessage({ type: "toast", text: "Imported schema into current file." });
     } else if (msg.type === "requestGitDiff") {
+      if (session.isFolder) {
+        return webview.postMessage({
+          type: "gitDiffResult",
+          payload: { error: "Git Diff applies to individual files. Use Sandbox & Envs to compare merged snapshots." }
+        });
+      }
       try {
         const fsPath = document.uri.fsPath;
         const repoRoot = (await execGit(["rev-parse", "--show-toplevel"], path.dirname(fsPath))).trim();

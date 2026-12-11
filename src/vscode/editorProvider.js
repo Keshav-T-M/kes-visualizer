@@ -3,6 +3,7 @@ const fs = require("fs");
 const path = require("path");
 const { parseKesContent, convertSourceToKes } = require("../core/parser");
 const { readSidecarLayout } = require("../core/layout");
+const { mergeFolderSchemas } = require("../core/folderMerge");
 const { attachMessageRouter } = require("./messageRouter");
 
 function getNonce() {
@@ -114,6 +115,81 @@ async function openExistingFileInVisualizer(context, resourceUri, readOnly = fal
   });
 }
 
+async function openFolderInVisualizer(context, resourceUri) {
+  let folderUri = resourceUri instanceof vscode.Uri ? resourceUri : null;
+  if (!folderUri) {
+    const picked = await vscode.window.showOpenDialog({
+      canSelectFiles: false,
+      canSelectFolders: true,
+      canSelectMany: false,
+      openLabel: "Visualize Folder Schemas"
+    });
+    if (!picked || !picked[0]) return;
+    folderUri = picked[0];
+  }
+
+  const folderPath = folderUri.fsPath;
+  const folderName = path.basename(folderPath);
+  const virtualPath = path.join(folderPath, `${folderName}_merged.sql`);
+
+  const panel = vscode.window.createWebviewPanel(
+    "kes.folderViewer",
+    `KES Folder: ${folderName}/ (Read-Only)`,
+    vscode.ViewColumn.One,
+    { enableScripts: true, retainContextWhenHidden: true }
+  );
+
+  const webview = panel.webview;
+  webview.options = {
+    enableScripts: true,
+    localResourceRoots: [vscode.Uri.joinPath(context.extensionUri, "webview")]
+  };
+  webview.html = buildWebviewHtml(context.extensionUri, webview);
+
+  let latestMergedText = "";
+  const virtualDoc = {
+    fileName: virtualPath,
+    uri: vscode.Uri.file(virtualPath),
+    getText: () => latestMergedText
+  };
+
+  const session = {
+    sourceMode: "existing",
+    readOnly: true,
+    isFolder: true,
+    sidecarActive: false
+  };
+
+  const pushFolderUpdate = () => {
+    const sidecarLayout = readSidecarLayout(virtualPath);
+    session.sidecarActive = Boolean(sidecarLayout);
+    const merged = mergeFolderSchemas(folderPath, { sidecarLayout });
+    if (merged.error) {
+      latestMergedText = merged.mergedText || "";
+      webview.postMessage({ type: "schemaUpdate", payload: { error: merged.error } });
+      return;
+    }
+    latestMergedText = merged.mergedText;
+    webview.postMessage({ type: "schemaUpdate", payload: merged.schema });
+  };
+
+  const msgSub = attachMessageRouter(virtualDoc, webview, session, pushFolderUpdate);
+  const watcher = vscode.workspace.createFileSystemWatcher(
+    new vscode.RelativePattern(folderPath, "**/*.{sql,kes}")
+  );
+  const wCreate = watcher.onDidCreate(pushFolderUpdate);
+  const wChange = watcher.onDidChange(pushFolderUpdate);
+  const wDelete = watcher.onDidDelete(pushFolderUpdate);
+
+  panel.onDidDispose(() => {
+    msgSub.dispose();
+    wCreate.dispose();
+    wChange.dispose();
+    wDelete.dispose();
+    watcher.dispose();
+  });
+}
+
 async function convertActiveFileToKes(resourceUri) {
   const document = await resolveTargetDocument(resourceUri);
   if (!document) return;
@@ -133,4 +209,9 @@ async function convertActiveFileToKes(resourceUri) {
   await vscode.commands.executeCommand("vscode.openWith", saveUri, "kes.schemaViewer");
 }
 
-module.exports = { KesEditorProvider, openExistingFileInVisualizer, convertActiveFileToKes };
+module.exports = {
+  KesEditorProvider,
+  openExistingFileInVisualizer,
+  openFolderInVisualizer,
+  convertActiveFileToKes
+};

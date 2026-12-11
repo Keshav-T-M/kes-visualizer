@@ -2,6 +2,7 @@ const vscode = require("vscode");
 const {
   KesEditorProvider,
   openExistingFileInVisualizer,
+  openFolderInVisualizer,
   convertActiveFileToKes
 } = require("./src/vscode/editorProvider");
 
@@ -20,6 +21,9 @@ function activate(context) {
     ),
     vscode.commands.registerCommand("kes.openReadOnly", (uri) =>
       openExistingFileInVisualizer(context, uri, true)
+    ),
+    vscode.commands.registerCommand("kes.openFolderVisualizer", (uri) =>
+      openFolderInVisualizer(context, uri)
     ),
     vscode.commands.registerCommand("kes.convertToKes", (uri) =>
       convertActiveFileToKes(uri)
