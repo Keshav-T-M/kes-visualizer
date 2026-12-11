@@ -4,7 +4,7 @@
   "description": "SQL-first database engineering workbench & ERD visualizer for .kes, SQL, and ORM schemas with Effective Permission Analysis, TS Drift, MCP Server & CI CLI",
   "version": "1.0.0",
   "publisher": "KeshavTM",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "icon": "assets/icon.png",
   "galleryBanner": {
     "color": "#0f172a",
