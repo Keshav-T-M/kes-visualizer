@@ -33,6 +33,14 @@ const {
   renameColumnInSource,
   deleteColumnFromSource
 } = require("../core/editorOps");
+const {
+  generatePhasedNotNull,
+  generateSafeEnumMigration,
+  generateStagedConstraint,
+  generateBatchedBackfill,
+  generatePostgrestQueries,
+  generateSchemaTests
+} = require("../core/migrationGen");
 
 function execGit(args, cwd) {
   return new Promise((resolve, reject) => {
@@ -70,11 +78,7 @@ function attachMessageRouter(document, webview, session, onRefresh) {
 
     const guardWritable = (label) => {
       if (!isReadOnly) return true;
-      webview.postMessage({
-        type: "toast",
-        text: `Read-Only Mode: ${label} is disabled.`,
-        isError: true
-      });
+      webview.postMessage({ type: "toast", text: `Read-Only Mode: ${label} is disabled.`, isError: true });
       return false;
     };
 
@@ -97,16 +101,34 @@ function attachMessageRouter(document, webview, session, onRefresh) {
       });
       webview.postMessage({ type: "permissionAnalysisResult", payload: report });
     }
+    // --- Pillar 6: Advanced Daily SQL, Phased Migrations, Backfill, API & Tests ---
+    else if (msg.type === "generatePillar6") {
+      const schema = getCurrentSchema();
+      if (schema.error) {
+        return webview.postMessage({ type: "pillar6Result", payload: { target: msg.target, error: schema.error } });
+      }
+      const opts = msg.opts || {};
+      let res;
+      if (msg.kind === "not_null") res = generatePhasedNotNull(schema, opts);
+      else if (msg.kind === "enum") res = generateSafeEnumMigration(schema, opts);
+      else if (msg.kind === "staged_constraint") res = generateStagedConstraint(schema, opts);
+      else if (msg.kind === "backfill") res = generateBatchedBackfill(schema, opts);
+      else if (msg.kind === "postgrest") res = generatePostgrestQueries(schema, opts);
+      else if (msg.kind === "tests") res = generateSchemaTests(schema, opts);
+      else res = { error: `Unknown generator kind '${msg.kind}'.` };
+
+      webview.postMessage({
+        type: "pillar6Result",
+        payload: { target: msg.target, kind: msg.kind, ...res }
+      });
+    }
     // --- Pillar 5A Two-Way Visual Editing Routes ---
     else if (msg.type === "addForeignKey") {
       if (!guardWritable("adding a foreign key")) return;
       try {
         const updated = addForeignKeyConstraint(document.getText(), msg.dialect, msg);
         await replaceDocumentText(document, updated);
-        webview.postMessage({
-          type: "toast",
-          text: `Added FK: ${msg.fromTable}.${msg.fromCol} → ${msg.toTable}.${msg.toCol}`
-        });
+        webview.postMessage({ type: "toast", text: `Added FK: ${msg.fromTable}.${msg.fromCol} → ${msg.toTable}.${msg.toCol}` });
       } catch (err) {
         webview.postMessage({ type: "toast", text: `Add FK failed: ${err.message}`, isError: true });
       }
@@ -205,8 +227,7 @@ function attachMessageRouter(document, webview, session, onRefresh) {
     } else if (msg.type === "generatePrReview") {
       const schema = getCurrentSchema();
       if (schema.error) return webview.postMessage({ type: "prReviewResult", payload: { error: schema.error } });
-      let diff = null;
-      let gitNote = "";
+      let diff = null, gitNote = "";
       try {
         const fsPath = document.uri.fsPath;
         const repoRoot = (await execGit(["rev-parse", "--show-toplevel"], path.dirname(fsPath))).trim();
@@ -344,7 +365,8 @@ function attachMessageRouter(document, webview, session, onRefresh) {
         svg: { "SVG Vector Image": ["svg"] },
         png: { "PNG Image": ["png"] },
         mmd: { "Mermaid Diagram": ["mmd", "md"] },
-        sql: { "SQL Migration": ["sql"] },
+        sql: { "SQL Script": ["sql"] },
+        ts: { "TypeScript": ["ts"] },
         md: { "Markdown": ["md"] },
         html: { "HTML Document": ["html"] }
       };

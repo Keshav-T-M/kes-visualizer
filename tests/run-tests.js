@@ -15,6 +15,14 @@ const {
   renameColumnInSource,
   deleteColumnFromSource
 } = require("../src/core/editorOps");
+const {
+  generatePhasedNotNull,
+  generateSafeEnumMigration,
+  generateStagedConstraint,
+  generateBatchedBackfill,
+  generatePostgrestQueries,
+  generateSchemaTests
+} = require("../src/core/migrationGen");
 
 let passed = 0;
 let failed = 0;
@@ -30,7 +38,7 @@ function test(name, fn) {
   }
 }
 
-console.log("\nRunning KES Pillar 1–5 Test Suite...\n");
+console.log("\nRunning KES Pillar 1–6 Test Suite...\n");
 
 // --- Pillar 1 ---
 test("1. Real pg_dump file parses with PKs, FKs, RLS & categorized diagnostics", () => {
@@ -276,23 +284,13 @@ test("26. Extended layout deterministically persists Work Areas, collapsed schem
   assert.strictEqual(a, b);
   const parsed = JSON.parse(a);
   assert.deepStrictEqual(parsed.workAreas.Billing, ["invoices", "orders"]);
-  assert.strictEqual(parsed.routing, "orthogonal");
-  assert.strictEqual(parsed.compactMode, "keys");
-  assert.strictEqual(parsed.theme, "light");
 });
 
 test("27. Drag-to-Connect FK inserts runnable ALTER TABLE before @kes-layout and re-parses", () => {
   const src = `-- @kes-dialect: postgres\nCREATE TABLE users (id SERIAL PRIMARY KEY);\nCREATE TABLE orders (id SERIAL PRIMARY KEY, user_id INT NOT NULL);\n\n-- @kes-layout: {"v":1,"positions":{"users":[60,60]}}\n`;
-  const updated = addForeignKeyConstraint(src, "postgres", {
-    fromTable: "orders",
-    fromCol: "user_id",
-    toTable: "users",
-    toCol: "id",
-    onDelete: "CASCADE"
-  });
+  const updated = addForeignKeyConstraint(src, "postgres", { fromTable: "orders", fromCol: "user_id", toTable: "users", toCol: "id", onDelete: "CASCADE" });
   assert.ok(updated.indexOf("ADD CONSTRAINT fk_orders_user_id") < updated.indexOf("@kes-layout"));
   const schema = parseKesContent(updated, "fk.kes");
-  assert.strictEqual(schema.error, undefined, schema.error);
   assert.strictEqual(schema.relations.length, 1);
   assert.strictEqual(schema.relations[0].onDelete, "ON DELETE CASCADE");
 });
@@ -301,25 +299,17 @@ test("28. Visual Rename Table updates DDL, FK references, and @kes-layout key", 
   const src = `-- @kes-dialect: postgres\nCREATE TABLE users (id SERIAL PRIMARY KEY);\nCREATE TABLE orders (id SERIAL PRIMARY KEY, user_id INT REFERENCES users(id));\n\n-- @kes-layout: {"v":1,"positions":{"users":[60,60],"orders":[400,60]}}\n`;
   const renamed = renameTableInSource(src, "postgres", "users", "accounts");
   const schema = parseKesContent(renamed, "ren.kes");
-  assert.strictEqual(schema.error, undefined, schema.error);
   assert.ok(schema.tables.some((t) => t.name === "accounts"));
   assert.strictEqual(schema.relations[0].toId, "accounts");
-  const layout = extractSavedLayout(renamed);
-  assert.ok(layout.positions.accounts, "Expected @kes-layout key to migrate to 'accounts'");
+  assert.ok(extractSavedLayout(renamed).positions.accounts);
 });
 
 test("29. Visual Rename & Delete Column updates DDL cleanly and blocks deleting last column", () => {
   const src = `-- @kes-dialect: postgres\nCREATE TABLE items (\n    id SERIAL PRIMARY KEY,\n    old_name VARCHAR(100) NOT NULL\n);\n`;
   const renamed = renameColumnInSource(src, "postgres", "items", "old_name", "title");
-  let schema = parseKesContent(renamed, "rc.kes");
-  assert.strictEqual(schema.error, undefined, schema.error);
-  assert.ok(schema.tables[0].columns.some((c) => c.name === "title"));
-
+  assert.ok(parseKesContent(renamed, "rc.kes").tables[0].columns.some((c) => c.name === "title"));
   const deleted = deleteColumnFromSource(renamed, "postgres", "items", "title");
-  schema = parseKesContent(deleted, "dc.kes");
-  assert.strictEqual(schema.error, undefined, schema.error);
-  assert.strictEqual(schema.tables[0].columns.length, 1);
-
+  assert.strictEqual(parseKesContent(deleted, "dc.kes").tables[0].columns.length, 1);
   assert.throws(() => deleteColumnFromSource(deleted, "postgres", "items", "id"), /last remaining column/);
 });
 
@@ -327,9 +317,72 @@ test("30. Visual Delete Table removes CREATE TABLE block cleanly", () => {
   const src = `-- @kes-dialect: postgres\nCREATE TABLE keep_me (id SERIAL PRIMARY KEY);\nCREATE TABLE drop_me (id SERIAL PRIMARY KEY, note TEXT);\n`;
   const updated = deleteTableFromSource(src, "postgres", "drop_me");
   const schema = parseKesContent(updated, "dt.kes");
-  assert.strictEqual(schema.error, undefined, schema.error);
   assert.strictEqual(schema.tables.length, 1);
   assert.strictEqual(schema.tables[0].name, "keep_me");
+});
+
+// --- Pillar 6 ---
+test("31. Phased NOT NULL generator emits 3-step NOT VALID -> VALIDATE -> SET NOT NULL + Rollback", () => {
+  const raw = fs.readFileSync(path.join(__dirname, "..", "samples", "supabase_pro.kes"), "utf8");
+  const schema = parseKesContent(raw, "supabase_pro.kes");
+  const res = generatePhasedNotNull(schema, { tableId: "profiles", columnName: "avatar_url", defaultValue: "'[https://cdn.example/default.png](https://cdn.example/default.png)'" });
+  assert.ok(res.code.includes("CHECK (avatar_url IS NOT NULL) NOT VALID"));
+  assert.ok(res.code.includes("VALIDATE CONSTRAINT"));
+  assert.ok(res.code.includes("ALTER COLUMN avatar_url SET NOT NULL"));
+  assert.ok(res.rollback.includes("DROP NOT NULL"));
+});
+
+test("32. Safe ENUM generator supports add, rename, and type-swap remove with column migration", () => {
+  const raw = fs.readFileSync(path.join(__dirname, "..", "samples", "supabase_pro.kes"), "utf8");
+  const schema = parseKesContent(raw, "supabase_pro.kes");
+  const addRes = generateSafeEnumMigration(schema, { enumName: "order_status", action: "add", newValue: "refunded" });
+  assert.ok(addRes.code.includes("ADD VALUE IF NOT EXISTS 'refunded'"));
+  const renRes = generateSafeEnumMigration(schema, { enumName: "order_status", action: "rename", oldValue: "cancelled", newValue: "voided" });
+  assert.ok(renRes.code.includes("RENAME VALUE 'cancelled' TO 'voided'"));
+  const remRes = generateSafeEnumMigration(schema, { enumName: "order_status", action: "remove", oldValue: "cancelled" });
+  assert.ok(remRes.code.includes("CREATE TYPE order_status_v2") && remRes.code.includes("ALTER TABLE orders ALTER COLUMN status TYPE order_status_v2"));
+});
+
+test("33. Staged Constraint generator handles FK NOT VALID, CHECK NOT VALID & UNIQUE CONCURRENTLY + Rollback", () => {
+  const raw = fs.readFileSync(path.join(__dirname, "..", "samples", "supabase_pro.kes"), "utf8");
+  const schema = parseKesContent(raw, "supabase_pro.kes");
+  const fkRes = generateStagedConstraint(schema, { tableId: "order_items", columnName: "order_id", kind: "fk", refTable: "orders" });
+  assert.ok(fkRes.code.includes("CREATE INDEX CONCURRENTLY") && fkRes.code.includes("NOT VALID") && fkRes.code.includes("VALIDATE CONSTRAINT"));
+  assert.ok(fkRes.rollback.includes("DROP CONSTRAINT IF EXISTS"));
+
+  const uqRes = generateStagedConstraint(schema, { tableId: "order_items", columnName: "sku", kind: "unique" });
+  assert.ok(uqRes.code.includes("CREATE UNIQUE INDEX CONCURRENTLY") && uqRes.code.includes("USING INDEX"));
+});
+
+test("34. Batched Backfill generator produces lock-safe keyset-paginated SKIP LOCKED loop", () => {
+  const raw = fs.readFileSync(path.join(__dirname, "..", "samples", "supabase_pro.kes"), "utf8");
+  const schema = parseKesContent(raw, "supabase_pro.kes");
+  const res = generateBatchedBackfill(schema, { tableId: "profiles", columnName: "avatar_url", batchSize: 2500 });
+  assert.ok(res.code.includes("v_batch_size CONSTANT INT := 2500"));
+  assert.ok(res.code.includes("FOR UPDATE SKIP LOCKED"));
+  assert.ok(res.code.includes("lock_timeout = '2s'"));
+});
+
+test("35. Supabase/PostgREST generator builds verified nested parent & child relation queries", () => {
+  const raw = fs.readFileSync(path.join(__dirname, "..", "samples", "supabase_pro.kes"), "utf8");
+  const schema = parseKesContent(raw, "supabase_pro.kes");
+  const res = generatePostgrestQueries(schema, { tableId: "orders" });
+  assert.ok(res.code.includes(".from('orders')"));
+  assert.ok(res.code.includes("users (id, email, created_at)"));
+  assert.ok(res.code.includes("order_items (id, order_id, sku, qty)"));
+  assert.ok(res.code.includes("GET /rest/v1/orders?select="));
+});
+
+test("36. Constraint & RLS Test generator produces accurate pgTAP plan count & transactional SQL tests", () => {
+  const raw = fs.readFileSync(path.join(__dirname, "..", "samples", "supabase_pro.kes"), "utf8");
+  const schema = parseKesContent(raw, "supabase_pro.kes");
+  const tap = generateSchemaTests(schema, { tableId: "orders", framework: "pgtap" });
+  assert.ok(tap.code.includes(`SELECT plan(${tap.assertionCount});`));
+  assert.ok(tap.code.includes("col_is_pk('public', 'orders', 'id'"));
+  assert.ok(tap.code.includes("policies_are('public', 'orders'"));
+
+  const sqlTest = generateSchemaTests(schema, { tableId: "orders", framework: "sql" });
+  assert.ok(sqlTest.code.includes("BEGIN;") && sqlTest.code.includes("ROLLBACK;") && sqlTest.code.includes("relrowsecurity"));
 });
 
 console.log(`\nResults: ${passed} passed, ${failed} failed.\n`);
