@@ -36,7 +36,8 @@ function buildWebviewHtml(extensionUri, webview) {
     .replace(/{{PILLAR4_JS_URI}}/g, uriOf("webview", "pillar4Ui.js"))
     .replace(/{{PILLAR5_CANVAS_JS_URI}}/g, uriOf("webview", "pillar5Canvas.js"))
     .replace(/{{PILLAR5_EDIT_JS_URI}}/g, uriOf("webview", "pillar5Edit.js"))
-    .replace(/{{PILLAR6_JS_URI}}/g, uriOf("webview", "pillar6Ui.js"));
+    .replace(/{{PILLAR6_JS_URI}}/g, uriOf("webview", "pillar6Ui.js"))
+    .replace(/{{PILLAR7_JS_URI}}/g, uriOf("webview", "pillar7Ui.js"));
 }
 
 function bindDocumentToWebview(extensionUri, document, webviewPanel, session) {

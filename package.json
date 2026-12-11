@@ -1,8 +1,8 @@
 {
   "name": "kes-schema-visualizer",
-  "displayName": "KES Schema Visualizer",
-  "description": "SQL-first database engineering workbench & ERD visualizer for .kes, SQL, and ORM schemas",
-  "version": "0.3.0",
+  "displayName": "KES Schema Visualizer — SQL-First ERD & Database Engineering",
+  "description": "SQL-first database engineering workbench & ERD visualizer for .kes, SQL, and ORM schemas with Effective Permission Analysis, TS Drift, MCP Server & CI CLI",
+  "version": "1.0.0",
   "publisher": "keshav-local",
   "engines": {
     "vscode": "^1.85.0"
@@ -12,9 +12,15 @@
     "Programming Languages"
   ],
   "main": "./extension.js",
+  "bin": {
+    "kes": "./bin/kes-cli.js",
+    "kes-mcp": "./bin/kes-mcp.js"
+  },
   "scripts": {
     "test": "node tests/run-tests.js",
-    "bench": "node tests/benchmark.js"
+    "bench": "node tests/benchmark.js",
+    "cli": "node bin/kes-cli.js",
+    "mcp": "node bin/kes-mcp.js"
   },
   "contributes": {
     "languages": [

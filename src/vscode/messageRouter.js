@@ -41,6 +41,8 @@ const {
   generatePostgrestQueries,
   generateSchemaTests
 } = require("../core/migrationGen");
+const { compareEnvironmentSnapshots } = require("../core/envCompare");
+const { verifyMigrationInSandbox } = require("../core/sandbox");
 
 function execGit(args, cwd) {
   return new Promise((resolve, reject) => {
@@ -66,6 +68,11 @@ async function replaceDocumentText(document, newText) {
 
 function attachMessageRouter(document, webview, session, onRefresh) {
   let lastTsDrift = null;
+  const envSnapshots = {
+    dev: null,
+    staging: null,
+    prod: null
+  };
 
   return webview.onDidReceiveMessage(async (msg) => {
     const isReadOnly = Boolean(session.readOnly);
@@ -101,6 +108,68 @@ function attachMessageRouter(document, webview, session, onRefresh) {
       });
       webview.postMessage({ type: "permissionAnalysisResult", payload: report });
     }
+    // --- Pillar 7A: Migration Sandbox & Multi-Environment Snapshot Comparison ---
+    else if (msg.type === "verifyMigrationSandbox") {
+      const report = await verifyMigrationInSandbox({
+        baseSql: document.getText(),
+        migrationSql: msg.migrationSql || "",
+        fileName: path.basename(document.fileName),
+        allowAutoDetect: isExistingSource,
+        mode: msg.mode || "static",
+        connectionUrl: msg.connectionUrl || "",
+        sampleDataSql: msg.sampleDataSql || ""
+      });
+      webview.postMessage({ type: "sandboxVerifyResult", payload: report });
+    } else if (msg.type === "assignEnvSnapshot") {
+      const slot = msg.slot; // "dev" | "staging" | "prod"
+      if (!["dev", "staging", "prod"].includes(slot)) return;
+
+      let fileName = "";
+      let rawText = "";
+      if (msg.useCurrent) {
+        fileName = path.basename(document.fileName);
+        rawText = document.getText();
+      } else {
+        const picked = await vscode.window.showOpenDialog({
+          canSelectMany: false,
+          defaultUri: vscode.Uri.file(path.dirname(document.uri.fsPath)),
+          filters: { "Schema Snapshots": ["kes", "sql", "prisma", "ts", "py"] },
+          openLabel: `Load ${slot.toUpperCase()} Snapshot`
+        });
+        if (!picked || !picked[0]) return;
+        fileName = path.basename(picked[0].fsPath);
+        rawText = fs.readFileSync(picked[0].fsPath, "utf8");
+      }
+
+      const parsed = parseKesContent(rawText, fileName, { allowAutoDetect: true });
+      if (parsed.error) {
+        return webview.postMessage({ type: "toast", text: `${slot.toUpperCase()} snapshot error: ${parsed.error}`, isError: true });
+      }
+      envSnapshots[slot] = { file: fileName, tableCount: parsed.tables.length, schema: parsed };
+      webview.postMessage({
+        type: "envSnapshotsState",
+        payload: {
+          dev: envSnapshots.dev ? { file: envSnapshots.dev.file, tableCount: envSnapshots.dev.tableCount } : null,
+          staging: envSnapshots.staging ? { file: envSnapshots.staging.file, tableCount: envSnapshots.staging.tableCount } : null,
+          prod: envSnapshots.prod ? { file: envSnapshots.prod.file, tableCount: envSnapshots.prod.tableCount } : null
+        }
+      });
+    } else if (msg.type === "compareEnvironments") {
+      const labels = { dev: "Development", staging: "Staging", prod: "Production" };
+      const a = envSnapshots[msg.sourceSlot];
+      const b = envSnapshots[msg.targetSlot];
+      if (!a || !b) {
+        return webview.postMessage({
+          type: "envCompareResult",
+          payload: { error: `Load both ${labels[msg.sourceSlot] || msg.sourceSlot} and ${labels[msg.targetSlot] || msg.targetSlot} snapshots first.` }
+        });
+      }
+      const report = compareEnvironmentSnapshots(
+        { name: labels[msg.sourceSlot], schema: a.schema },
+        { name: labels[msg.targetSlot], schema: b.schema }
+      );
+      webview.postMessage({ type: "envCompareResult", payload: report });
+    }
     // --- Pillar 6: Advanced Daily SQL, Phased Migrations, Backfill, API & Tests ---
     else if (msg.type === "generatePillar6") {
       const schema = getCurrentSchema();
@@ -117,10 +186,7 @@ function attachMessageRouter(document, webview, session, onRefresh) {
       else if (msg.kind === "tests") res = generateSchemaTests(schema, opts);
       else res = { error: `Unknown generator kind '${msg.kind}'.` };
 
-      webview.postMessage({
-        type: "pillar6Result",
-        payload: { target: msg.target, kind: msg.kind, ...res }
-      });
+      webview.postMessage({ type: "pillar6Result", payload: { target: msg.target, kind: msg.kind, ...res } });
     }
     // --- Pillar 5A Two-Way Visual Editing Routes ---
     else if (msg.type === "addForeignKey") {

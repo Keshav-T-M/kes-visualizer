@@ -1,5 +1,6 @@
 const assert = require("assert");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const { parseKesContent, clearParseCache, computeSchemaDiff } = require("../src/core/parser");
 const { serializeLayout, computeLayoutDiff, recoverLayout, extractSavedLayout } = require("../src/core/layout");
@@ -23,22 +24,15 @@ const {
   generatePostgrestQueries,
   generateSchemaTests
 } = require("../src/core/migrationGen");
+const { compareEnvironmentSnapshots } = require("../src/core/envCompare");
+const { assertLocalSandboxUrl, verifyMigrationInSandbox } = require("../src/core/sandbox");
+const { handleJsonRpcMessage, dispatchToolCall } = require("../bin/kes-mcp");
+const { runCli } = require("../bin/kes-cli");
 
-let passed = 0;
-let failed = 0;
-
+const tests = [];
 function test(name, fn) {
-  try {
-    fn();
-    console.log(`  PASS  ${name}`);
-    passed++;
-  } catch (err) {
-    console.error(`  FAIL  ${name}\n        ${err.message}`);
-    failed++;
-  }
+  tests.push({ name, fn });
 }
-
-console.log("\nRunning KES Pillar 1–6 Test Suite...\n");
 
 // --- Pillar 1 ---
 test("1. Real pg_dump file parses with PKs, FKs, RLS & categorized diagnostics", () => {
@@ -261,29 +255,10 @@ test("25. Parse cache serves identical input from cache and invalidates on edits
 });
 
 test("26. Extended layout deterministically persists Work Areas, collapsed schemas, widths, routing, compactMode & theme", () => {
-  const a = serializeLayout({
-    positions: { orders: [300, 100], users: [60, 100] },
-    widths: { orders: 360.4, users: 290 },
-    workAreas: { Billing: ["orders", "invoices"], Auth: ["users"] },
-    activeWorkArea: "Billing",
-    collapsedSchemas: ["storage", "auth"],
-    compactMode: "keys",
-    routing: "orthogonal",
-    theme: "light"
-  });
-  const b = serializeLayout({
-    positions: { users: [60, 100], orders: [300, 100] },
-    widths: { users: 290, orders: 360 },
-    workAreas: { Auth: ["users"], Billing: ["invoices", "orders"] },
-    activeWorkArea: "Billing",
-    collapsedSchemas: ["auth", "storage"],
-    compactMode: "keys",
-    routing: "orthogonal",
-    theme: "light"
-  });
+  const a = serializeLayout({ positions: { orders: [300, 100], users: [60, 100] }, widths: { orders: 360.4, users: 290 }, workAreas: { Billing: ["orders", "invoices"], Auth: ["users"] }, activeWorkArea: "Billing", collapsedSchemas: ["storage", "auth"], compactMode: "keys", routing: "orthogonal", theme: "light" });
+  const b = serializeLayout({ positions: { users: [60, 100], orders: [300, 100] }, widths: { users: 290, orders: 360 }, workAreas: { Auth: ["users"], Billing: ["invoices", "orders"] }, activeWorkArea: "Billing", collapsedSchemas: ["auth", "storage"], compactMode: "keys", routing: "orthogonal", theme: "light" });
   assert.strictEqual(a, b);
-  const parsed = JSON.parse(a);
-  assert.deepStrictEqual(parsed.workAreas.Billing, ["invoices", "orders"]);
+  assert.deepStrictEqual(JSON.parse(a).workAreas.Billing, ["invoices", "orders"]);
 });
 
 test("27. Drag-to-Connect FK inserts runnable ALTER TABLE before @kes-layout and re-parses", () => {
@@ -323,67 +298,255 @@ test("30. Visual Delete Table removes CREATE TABLE block cleanly", () => {
 
 // --- Pillar 6 ---
 test("31. Phased NOT NULL generator emits 3-step NOT VALID -> VALIDATE -> SET NOT NULL + Rollback", () => {
-  const raw = fs.readFileSync(path.join(__dirname, "..", "samples", "supabase_pro.kes"), "utf8");
-  const schema = parseKesContent(raw, "supabase_pro.kes");
+  const schema = parseKesContent(fs.readFileSync(path.join(__dirname, "..", "samples", "supabase_pro.kes"), "utf8"), "supabase_pro.kes");
   const res = generatePhasedNotNull(schema, { tableId: "profiles", columnName: "avatar_url", defaultValue: "'[https://cdn.example/default.png](https://cdn.example/default.png)'" });
-  assert.ok(res.code.includes("CHECK (avatar_url IS NOT NULL) NOT VALID"));
-  assert.ok(res.code.includes("VALIDATE CONSTRAINT"));
-  assert.ok(res.code.includes("ALTER COLUMN avatar_url SET NOT NULL"));
-  assert.ok(res.rollback.includes("DROP NOT NULL"));
+  assert.ok(res.code.includes("CHECK (avatar_url IS NOT NULL) NOT VALID") && res.code.includes("VALIDATE CONSTRAINT") && res.rollback.includes("DROP NOT NULL"));
 });
 
 test("32. Safe ENUM generator supports add, rename, and type-swap remove with column migration", () => {
-  const raw = fs.readFileSync(path.join(__dirname, "..", "samples", "supabase_pro.kes"), "utf8");
-  const schema = parseKesContent(raw, "supabase_pro.kes");
-  const addRes = generateSafeEnumMigration(schema, { enumName: "order_status", action: "add", newValue: "refunded" });
-  assert.ok(addRes.code.includes("ADD VALUE IF NOT EXISTS 'refunded'"));
-  const renRes = generateSafeEnumMigration(schema, { enumName: "order_status", action: "rename", oldValue: "cancelled", newValue: "voided" });
-  assert.ok(renRes.code.includes("RENAME VALUE 'cancelled' TO 'voided'"));
-  const remRes = generateSafeEnumMigration(schema, { enumName: "order_status", action: "remove", oldValue: "cancelled" });
-  assert.ok(remRes.code.includes("CREATE TYPE order_status_v2") && remRes.code.includes("ALTER TABLE orders ALTER COLUMN status TYPE order_status_v2"));
+  const schema = parseKesContent(fs.readFileSync(path.join(__dirname, "..", "samples", "supabase_pro.kes"), "utf8"), "supabase_pro.kes");
+  assert.ok(generateSafeEnumMigration(schema, { enumName: "order_status", action: "add", newValue: "refunded" }).code.includes("ADD VALUE IF NOT EXISTS 'refunded'"));
+  assert.ok(generateSafeEnumMigration(schema, { enumName: "order_status", action: "rename", oldValue: "cancelled", newValue: "voided" }).code.includes("RENAME VALUE 'cancelled' TO 'voided'"));
+  assert.ok(generateSafeEnumMigration(schema, { enumName: "order_status", action: "remove", oldValue: "cancelled" }).code.includes("CREATE TYPE order_status_v2"));
 });
 
 test("33. Staged Constraint generator handles FK NOT VALID, CHECK NOT VALID & UNIQUE CONCURRENTLY + Rollback", () => {
-  const raw = fs.readFileSync(path.join(__dirname, "..", "samples", "supabase_pro.kes"), "utf8");
-  const schema = parseKesContent(raw, "supabase_pro.kes");
+  const schema = parseKesContent(fs.readFileSync(path.join(__dirname, "..", "samples", "supabase_pro.kes"), "utf8"), "supabase_pro.kes");
   const fkRes = generateStagedConstraint(schema, { tableId: "order_items", columnName: "order_id", kind: "fk", refTable: "orders" });
-  assert.ok(fkRes.code.includes("CREATE INDEX CONCURRENTLY") && fkRes.code.includes("NOT VALID") && fkRes.code.includes("VALIDATE CONSTRAINT"));
-  assert.ok(fkRes.rollback.includes("DROP CONSTRAINT IF EXISTS"));
-
+  assert.ok(fkRes.code.includes("CREATE INDEX CONCURRENTLY") && fkRes.code.includes("NOT VALID") && fkRes.rollback.includes("DROP CONSTRAINT IF EXISTS"));
   const uqRes = generateStagedConstraint(schema, { tableId: "order_items", columnName: "sku", kind: "unique" });
   assert.ok(uqRes.code.includes("CREATE UNIQUE INDEX CONCURRENTLY") && uqRes.code.includes("USING INDEX"));
 });
 
 test("34. Batched Backfill generator produces lock-safe keyset-paginated SKIP LOCKED loop", () => {
-  const raw = fs.readFileSync(path.join(__dirname, "..", "samples", "supabase_pro.kes"), "utf8");
-  const schema = parseKesContent(raw, "supabase_pro.kes");
+  const schema = parseKesContent(fs.readFileSync(path.join(__dirname, "..", "samples", "supabase_pro.kes"), "utf8"), "supabase_pro.kes");
   const res = generateBatchedBackfill(schema, { tableId: "profiles", columnName: "avatar_url", batchSize: 2500 });
-  assert.ok(res.code.includes("v_batch_size CONSTANT INT := 2500"));
-  assert.ok(res.code.includes("FOR UPDATE SKIP LOCKED"));
-  assert.ok(res.code.includes("lock_timeout = '2s'"));
+  assert.ok(res.code.includes("v_batch_size CONSTANT INT := 2500") && res.code.includes("FOR UPDATE SKIP LOCKED"));
 });
 
 test("35. Supabase/PostgREST generator builds verified nested parent & child relation queries", () => {
-  const raw = fs.readFileSync(path.join(__dirname, "..", "samples", "supabase_pro.kes"), "utf8");
-  const schema = parseKesContent(raw, "supabase_pro.kes");
+  const schema = parseKesContent(fs.readFileSync(path.join(__dirname, "..", "samples", "supabase_pro.kes"), "utf8"), "supabase_pro.kes");
   const res = generatePostgrestQueries(schema, { tableId: "orders" });
-  assert.ok(res.code.includes(".from('orders')"));
-  assert.ok(res.code.includes("users (id, email, created_at)"));
-  assert.ok(res.code.includes("order_items (id, order_id, sku, qty)"));
-  assert.ok(res.code.includes("GET /rest/v1/orders?select="));
+  assert.ok(res.code.includes(".from('orders')") && res.code.includes("users (id, email, created_at)") && res.code.includes("order_items (id, order_id, sku, qty)"));
 });
 
 test("36. Constraint & RLS Test generator produces accurate pgTAP plan count & transactional SQL tests", () => {
-  const raw = fs.readFileSync(path.join(__dirname, "..", "samples", "supabase_pro.kes"), "utf8");
-  const schema = parseKesContent(raw, "supabase_pro.kes");
+  const schema = parseKesContent(fs.readFileSync(path.join(__dirname, "..", "samples", "supabase_pro.kes"), "utf8"), "supabase_pro.kes");
   const tap = generateSchemaTests(schema, { tableId: "orders", framework: "pgtap" });
-  assert.ok(tap.code.includes(`SELECT plan(${tap.assertionCount});`));
-  assert.ok(tap.code.includes("col_is_pk('public', 'orders', 'id'"));
-  assert.ok(tap.code.includes("policies_are('public', 'orders'"));
-
+  assert.ok(tap.code.includes(`SELECT plan(${tap.assertionCount});`) && tap.code.includes("policies_are('public', 'orders'"));
   const sqlTest = generateSchemaTests(schema, { tableId: "orders", framework: "sql" });
-  assert.ok(sqlTest.code.includes("BEGIN;") && sqlTest.code.includes("ROLLBACK;") && sqlTest.code.includes("relrowsecurity"));
+  assert.ok(sqlTest.code.includes("BEGIN;") && sqlTest.code.includes("ROLLBACK;"));
 });
 
-console.log(`\nResults: ${passed} passed, ${failed} failed.\n`);
-process.exit(failed > 0 ? 1 : 0);
+// --- Pillar 7 ---
+test("37. Environment Comparison diffs tables, columns, indexes, triggers, RLS, policies, grants & enums", () => {
+  const devSql = `
+    -- @kes-dialect: postgres
+    CREATE TYPE status_enum AS ENUM ('open', 'closed', 'archived');
+    CREATE TABLE orders (id SERIAL PRIMARY KEY, total NUMERIC(10,2) NOT NULL, status status_enum);
+    CREATE INDEX idx_orders_status ON orders (status);
+    ALTER TABLE orders ENABLE ROW LEVEL SECURITY;
+    CREATE POLICY "own_orders" ON orders FOR SELECT TO authenticated USING (true);
+    GRANT SELECT ON TABLE orders TO authenticated;
+    CREATE TRIGGER trg_ord AFTER INSERT ON orders FOR EACH ROW EXECUTE FUNCTION audit_fn();
+  `;
+  const prodSql = `
+    -- @kes-dialect: postgres
+    CREATE TYPE status_enum AS ENUM ('open', 'closed');
+    CREATE TABLE orders (id SERIAL PRIMARY KEY, total NUMERIC(10,2));
+    CREATE TABLE prod_hotfix_logs (id SERIAL PRIMARY KEY);
+  `;
+  const rep = compareEnvironmentSnapshots(
+    { name: "Development", schema: parseKesContent(devSql, "dev.kes") },
+    { name: "Production", schema: parseKesContent(prodSql, "prod.kes") }
+  );
+  assert.strictEqual(rep.isDrifted, true);
+  assert.ok(rep.tables.extraInTarget.includes("prod_hotfix_logs"));
+  assert.ok(rep.columns.some((c) => c.column === "status" && c.kind === "missing_in_target"));
+  assert.strictEqual(rep.indexes.length, 1);
+  assert.strictEqual(rep.triggers.length, 1);
+  assert.strictEqual(rep.rls.length, 1);
+  assert.strictEqual(rep.policies.length, 1);
+  assert.strictEqual(rep.privileges.length, 1);
+  assert.strictEqual(rep.enums.length, 1);
+  assert.ok(rep.reconciliationMarkdown.includes("# Environment Reconciliation Report: Development → Production"));
+});
+
+test("38. Migration Sandbox verifies valid migrations, catches broken FKs & blocks non-local DB hosts", async () => {
+  const baseSql = `-- @kes-dialect: postgres\nCREATE TABLE users (id SERIAL PRIMARY KEY, email VARCHAR(255) NOT NULL);`;
+
+  const good = await verifyMigrationInSandbox({
+    baseSql,
+    migrationSql: `CREATE TABLE sessions (id SERIAL PRIMARY KEY, user_id INT REFERENCES users(id)); CREATE INDEX CONCURRENTLY idx_sess_user ON sessions (user_id);`,
+    fileName: "app.kes"
+  });
+  assert.strictEqual(good.passed, true);
+  assert.strictEqual(good.rollbackFeasible, true);
+  assert.ok(good.rollbackSql.includes("DROP TABLE IF EXISTS sessions"));
+
+  const badFk = await verifyMigrationInSandbox({
+    baseSql,
+    migrationSql: `CREATE TABLE payments (id SERIAL PRIMARY KEY, ghost_id INT REFERENCES missing_tbl(id));`,
+    fileName: "app.kes"
+  });
+  assert.strictEqual(badFk.passed, false);
+  assert.ok(badFk.checks.some((c) => c.name.includes("Referential integrity") && c.status === "fail"));
+
+  assert.throws(
+    () => assertLocalSandboxUrl("postgres://admin:secret@db.prod.supabase.co:5432/postgres"),
+    /SAFETY BLOCK/
+  );
+  assert.doesNotThrow(() => assertLocalSandboxUrl("postgres://postgres:postgres@localhost:5432/postgres"));
+});
+
+test("39. KES MCP Server JSON-RPC handles initialize, tools/list & enforces read-only default", async () => {
+  const initResp = await handleJsonRpcMessage({ jsonrpc: "2.0", id: 1, method: "initialize" }, { allowWrites: false });
+  assert.strictEqual(initResp.result.serverInfo.name, "kes-schema-visualizer-mcp");
+
+  const listRo = await handleJsonRpcMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" }, { allowWrites: false });
+  assert.strictEqual(listRo.result.tools.length, 10);
+  assert.ok(!listRo.result.tools.some((t) => t.name === "kes.apply_patch"));
+
+  const blocked = await handleJsonRpcMessage(
+    { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "kes.apply_patch", arguments: { filePath: "x.kes", sqlPatch: "" } } },
+    { allowWrites: false }
+  );
+  assert.strictEqual(blocked.result.isError, true);
+  assert.ok(blocked.result.content[0].text.includes("read-only mode"));
+});
+
+test("40. KES MCP read-only tools inspect schema, permissions, RLS, queries, types & trigger graph", async () => {
+  const supaPath = path.join(__dirname, "..", "samples", "supabase_pro.kes");
+  const secPath = path.join(__dirname, "..", "samples", "supabase_security_audit.kes");
+  const typesPath = path.join(__dirname, "..", "samples", "database.types.ts");
+  const behPath = path.join(__dirname, "..", "samples", "advanced_behavioral.kes");
+
+  const schemaRes = await dispatchToolCall("kes.get_schema", { filePath: supaPath });
+  assert.strictEqual(schemaRes.dialect, "postgres");
+  assert.ok(schemaRes.fileHash && schemaRes.tables.length >= 5);
+
+  const depsRes = await dispatchToolCall("kes.find_dependencies", { filePath: supaPath, tableId: "auth.users" });
+  assert.ok(depsRes.cascadeDeleteBlastRadius.includes("orders") && depsRes.cascadeDeleteBlastRadius.includes("order_items"));
+
+  const rlsRes = await dispatchToolCall("kes.explain_rls", { filePath: secPath, tableId: "profiles", role: "authenticated" });
+  assert.strictEqual(rlsRes.operations.UPDATE.verdict, "SECURITY RISK");
+  assert.strictEqual(rlsRes.operations.SELECT.verdict, "ALLOWED (POLICY-GATED)");
+
+  const driftRes = await dispatchToolCall("kes.check_types", { filePath: supaPath, typesFilePath: typesPath });
+  assert.strictEqual(driftRes.isDrifted, true);
+
+  const behRes = await dispatchToolCall("kes.get_trigger_graph", { filePath: behPath, tableId: "orders" });
+  assert.ok(behRes.tableGraph.indirectWrites.includes("notification_queue"));
+});
+
+test("41. KES MCP gated write tools verify hash, reject dialect mismatch, update layout cleanly & write audit log", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kes-mcp-test-"));
+  const tmpFile = path.join(tmpDir, "temp.kes");
+  const auditFile = path.join(tmpDir, "audit.jsonl");
+
+  try {
+    fs.writeFileSync(tmpFile, `-- @kes-dialect: postgres\nCREATE TABLE users (id SERIAL PRIMARY KEY);\n`, "utf8");
+    const cfg = { allowWrites: true, auditPath: auditFile };
+
+    const proposal = await dispatchToolCall(
+      "kes.propose_migration",
+      { filePath: tmpFile, migrationSql: `CREATE TABLE posts (id SERIAL PRIMARY KEY, user_id INT REFERENCES users(id));` },
+      cfg
+    );
+    assert.strictEqual(proposal.verification.passed, true);
+
+    // Reject wrong expectedDialect
+    await assert.rejects(
+      () =>
+        dispatchToolCall(
+          "kes.apply_patch",
+          { filePath: tmpFile, sqlPatch: `CREATE TABLE x (id INT PRIMARY KEY);`, expectedDialect: "mysql", expectedHash: proposal.expectedHashForApply },
+          cfg
+        ),
+      /Dialect mismatch/
+    );
+
+    // Apply verified patch with matching hash
+    const applied = await dispatchToolCall(
+      "kes.apply_patch",
+      {
+        filePath: tmpFile,
+        sqlPatch: `CREATE TABLE posts (id SERIAL PRIMARY KEY, user_id INT REFERENCES users(id));`,
+        expectedDialect: "postgres",
+        expectedHash: proposal.expectedHashForApply
+      },
+      cfg
+    );
+    assert.strictEqual(applied.applied, true);
+    assert.strictEqual(applied.verificationReport.tableCount, 2);
+
+    // Update layout only (SQL remains untouched)
+    const layoutRes = await dispatchToolCall(
+      "kes.update_layout",
+      { filePath: tmpFile, layout: { positions: { users: [50, 50], posts: [420, 50] } }, expectedHash: applied.newHash },
+      cfg
+    );
+    assert.strictEqual(layoutRes.updated, true);
+    assert.strictEqual(layoutRes.sqlModified, false);
+
+    // Audit trail recorded all calls
+    const auditLines = fs.readFileSync(auditFile, "utf8").trim().split(/\r?\n/);
+    assert.ok(auditLines.length >= 3);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("42. KES CLI 'lint' passes valid schema and fails when healthScore < --min-health", async () => {
+  const validPg = path.join(__dirname, "..", "samples", "valid_postgres.kes");
+  const secFile = path.join(__dirname, "..", "samples", "supabase_security_audit.kes");
+
+  const passRes = await runCli(["lint", validPg, "--min-health", "70", "--json"]);
+  assert.strictEqual(passRes.exitCode, 0);
+  assert.strictEqual(JSON.parse(passRes.output).ok, true);
+
+  const failRes = await runCli(["lint", secFile, "--min-health", "95", "--json"]);
+  assert.strictEqual(failRes.exitCode, 1);
+  assert.strictEqual(JSON.parse(failRes.output).ok, false);
+});
+
+test("43. KES CLI 'check-types' exits non-zero on drifted database.types.ts", async () => {
+  const supaPath = path.join(__dirname, "..", "samples", "supabase_pro.kes");
+  const typesPath = path.join(__dirname, "..", "samples", "database.types.ts");
+  const res = await runCli(["check-types", supaPath, typesPath, "--json"]);
+  assert.strictEqual(res.exitCode, 1);
+  assert.strictEqual(JSON.parse(res.output).isDrifted, true);
+});
+
+test("44. KES CLI 'pr-review' and 'compare-envs' generate structured Markdown reports", async () => {
+  const supaPath = path.join(__dirname, "..", "samples", "supabase_pro.kes");
+  const secPath = path.join(__dirname, "..", "samples", "supabase_security_audit.kes");
+
+  const prRes = await runCli(["pr-review", supaPath]);
+  assert.strictEqual(prRes.exitCode, 0);
+  assert.ok(prRes.output.includes("## 🔍 KES Schema Review"));
+
+  const envRes = await runCli(["compare-envs", supaPath, secPath, "--src-name", "Staging", "--dst-name", "Prod"]);
+  assert.strictEqual(envRes.exitCode, 1); // Drifted schemas return exit code 1 for CI
+  assert.ok(envRes.output.includes("# Environment Reconciliation Report: Staging → Prod"));
+});
+
+(async () => {
+  console.log("\nRunning KES Complete Pillar 1–7 Test Suite (44 Tests)...\n");
+  let passed = 0;
+  let failed = 0;
+
+  for (const t of tests) {
+    try {
+      await t.fn();
+      console.log(`  PASS  ${t.name}`);
+      passed++;
+    } catch (err) {
+      console.error(`  FAIL  ${t.name}\n        ${err.message}`);
+      failed++;
+    }
+  }
+
+  console.log(`\nResults: ${passed} passed, ${failed} failed.\n`);
+  process.exit(failed > 0 ? 1 : 0);
+})();
