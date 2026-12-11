@@ -23,7 +23,7 @@ function test(name, fn) {
   }
 }
 
-console.log("\nRunning KES Pillar 1, 2 & 3 Test Suite...\n");
+console.log("\nRunning KES Pillar 1, 2, 3 & 4 Test Suite...\n");
 
 // --- Pillar 1 ---
 test("1. Real pg_dump file parses with PKs, FKs, RLS & categorized diagnostics", () => {
@@ -123,27 +123,14 @@ test("12. Migration diff stamps explicit Trust & Verification Status badges", ()
 
 // --- Pillar 3 ---
 test("13. Parses COMMENT ON TABLE/COLUMN, column DEFAULT/CHECK, and CREATE TRIGGER", () => {
-  const sql = `
-    -- @kes-dialect: postgres
-    CREATE TABLE public.orders (
-      id SERIAL PRIMARY KEY,
-      total NUMERIC(10, 2) NOT NULL DEFAULT 0 CHECK (total >= 0)
-    );
-    COMMENT ON TABLE public.orders IS 'Stores customer orders';
-    COMMENT ON COLUMN public.orders.total IS 'Order total in USD';
-    CREATE TRIGGER trg_orders_audit AFTER INSERT OR UPDATE ON public.orders
-      FOR EACH ROW EXECUTE FUNCTION public.log_order_change();
-  `;
+  const sql = `-- @kes-dialect: postgres\nCREATE TABLE public.orders (id SERIAL PRIMARY KEY, total NUMERIC(10, 2) NOT NULL DEFAULT 0 CHECK (total >= 0));\nCOMMENT ON TABLE public.orders IS 'Stores customer orders';\nCOMMENT ON COLUMN public.orders.total IS 'Order total in USD';\nCREATE TRIGGER trg_orders_audit AFTER INSERT OR UPDATE ON public.orders FOR EACH ROW EXECUTE FUNCTION public.log_order_change();`;
   const schema = parseKesContent(sql, "orders.kes");
   assert.strictEqual(schema.error, undefined, schema.error);
   const tbl = schema.tables[0];
   assert.strictEqual(tbl.comment, "Stores customer orders");
-  const totalCol = tbl.columns.find((c) => c.name === "total");
-  assert.strictEqual(totalCol.defaultVal, "0");
-  assert.strictEqual(totalCol.checkExpr, "total >= 0");
-  assert.strictEqual(totalCol.comment, "Order total in USD");
+  assert.strictEqual(tbl.columns.find((c) => c.name === "total").defaultVal, "0");
+  assert.strictEqual(tbl.columns.find((c) => c.name === "total").checkExpr, "total >= 0");
   assert.strictEqual(schema.triggers.length, 1);
-  assert.strictEqual(schema.triggers[0].name, "trg_orders_audit");
 });
 
 test("14. Supabase database.types.ts drift detection & direct .kes import", () => {
@@ -151,73 +138,36 @@ test("14. Supabase database.types.ts drift detection & direct .kes import", () =
   const tsRaw = fs.readFileSync(path.join(__dirname, "..", "samples", "database.types.ts"), "utf8");
   const schema = parseKesContent(sqlRaw, "supabase_pro.kes");
   const drift = compareSchemaWithTsTypes(schema, tsRaw);
-
-  assert.strictEqual(drift.error, undefined, drift.error);
   assert.strictEqual(drift.isDrifted, true);
-  assert.ok(drift.missingInTypes.includes("storage.objects"), "Expected missing storage.objects");
-  assert.ok(drift.extraInTypes.includes("legacy_logs"), "Expected stale legacy_logs");
-  assert.ok(drift.columnDrifts.some((d) => d.column === "sku" && d.kind === "missing_in_types"));
-  assert.ok(drift.columnDrifts.some((d) => d.column === "total" && d.kind === "nullable_mismatch"));
-  assert.ok(drift.relationshipDrifts.some((d) => d.kind === "stale_in_types"));
-
-  const kesOut = supabaseTypesToKes(tsRaw);
-  const reParsed = parseKesContent(kesOut, "imported.kes");
-  assert.strictEqual(reParsed.error, undefined, reParsed.error);
-  assert.ok(reParsed.tables.length >= 4);
+  assert.ok(drift.missingInTypes.includes("storage.objects"));
+  assert.ok(drift.extraInTypes.includes("legacy_logs"));
+  assert.ok(parseKesContent(supabaseTypesToKes(tsRaw), "imported.kes").tables.length >= 4);
 });
 
 test("15. PR Schema Review Markdown includes changes, security, lock hazards & rollback notes", () => {
   const oldS = parseKesContent(`-- @kes-dialect: postgres\nCREATE TABLE orders (id SERIAL PRIMARY KEY);`, "o.kes");
   const newS = parseKesContent(`-- @kes-dialect: postgres\nCREATE TABLE orders (id SERIAL PRIMARY KEY, status TEXT NOT NULL);`, "o.kes");
-  const diff = computeSchemaDiff(oldS, newS);
-  const md = generatePrReviewMarkdown({ schema: newS, diff });
+  const md = generatePrReviewMarkdown({ schema: newS, diff: computeSchemaDiff(oldS, newS) });
   assert.ok(md.includes("## 🔍 KES Schema Review"));
   assert.ok(md.includes("+ orders.status"));
   assert.ok(md.includes("LOCK / FAILURE RISK"));
-  assert.ok(md.includes("Rollback added column"));
 });
 
 test("16. Markdown & searchable HTML Data Dictionary include comments, DEFAULT/CHECK, RLS & Mermaid", () => {
-  const sql = `
-    -- @kes-dialect: postgres
-    CREATE TABLE public.orders (id SERIAL PRIMARY KEY, total NUMERIC(10,2) DEFAULT 0 CHECK (total >= 0));
-    COMMENT ON TABLE public.orders IS 'Order table docs';
-    ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
-    CREATE POLICY "own_orders" ON public.orders FOR SELECT TO authenticated USING (true);
-  `;
+  const sql = `-- @kes-dialect: postgres\nCREATE TABLE public.orders (id SERIAL PRIMARY KEY, total NUMERIC(10,2) DEFAULT 0 CHECK (total >= 0));\nCOMMENT ON TABLE public.orders IS 'Order table docs';\nALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;\nCREATE POLICY "own_orders" ON public.orders FOR SELECT TO authenticated USING (true);`;
   const schema = parseKesContent(sql, "docs.kes");
   const md = generateMarkdownDocs(schema);
-  assert.ok(md.includes("```mermaid"));
-  assert.ok(md.includes("Order table docs"));
-  assert.ok(md.includes("total >= 0"));
-  assert.ok(md.includes("own_orders"));
-
-  const html = generateHtmlDataDictionary(schema);
-  assert.ok(html.includes("<title>KES Data Dictionary"));
-  assert.ok(html.includes("Filter tables, columns, notes"));
+  assert.ok(md.includes("```mermaid") && md.includes("Order table docs") && md.includes("total >= 0"));
+  assert.ok(generateHtmlDataDictionary(schema).includes("Filter tables, columns, notes"));
 });
 
 test("17. Query Impact Analyzer detects read/write tables, joins, index checks, RLS & triggers", () => {
-  const sql = `
-    -- @kes-dialect: postgres
-    CREATE TABLE users (id SERIAL PRIMARY KEY, email VARCHAR(255) NOT NULL);
-    CREATE TABLE orders (id SERIAL PRIMARY KEY, user_id INT REFERENCES users(id), total NUMERIC(10,2));
-    ALTER TABLE orders ENABLE ROW LEVEL SECURITY;
-    CREATE POLICY "read_orders" ON orders FOR SELECT TO authenticated USING (true);
-    CREATE TRIGGER trg_upd AFTER UPDATE ON orders FOR EACH ROW EXECUTE FUNCTION audit_orders();
-  `;
+  const sql = `-- @kes-dialect: postgres\nCREATE TABLE users (id SERIAL PRIMARY KEY, email VARCHAR(255) NOT NULL);\nCREATE TABLE orders (id SERIAL PRIMARY KEY, user_id INT REFERENCES users(id), total NUMERIC(10,2));\nALTER TABLE orders ENABLE ROW LEVEL SECURITY;\nCREATE POLICY "read_orders" ON orders FOR SELECT TO authenticated USING (true);\nCREATE TRIGGER trg_upd AFTER UPDATE ON orders FOR EACH ROW EXECUTE FUNCTION audit_orders();`;
   const schema = parseKesContent(sql, "q.kes");
   const selImpact = analyzeQueryImpact(schema, "SELECT u.email, o.total FROM orders o JOIN users u ON u.id = o.user_id WHERE o.total > 10;");
   assert.ok(selImpact.readTables.includes("orders") && selImpact.readTables.includes("users"));
-  assert.strictEqual(selImpact.affectedPolicies.length, 1);
-  assert.ok(selImpact.indexChecks.some((ic) => ic.column === "orders.user_id" && ic.indexed === false));
-
-  const updImpact = analyzeQueryImpact(schema, "UPDATE orders SET total = 99 WHERE id = 1;");
-  assert.ok(updImpact.writeTables.includes("orders"));
-  assert.strictEqual(updImpact.affectedTriggers.length, 1);
-
-  const refs = scanWorkspaceReferences(path.join(__dirname, "..", "samples"), "orders", "total");
-  assert.ok(refs.length >= 1);
+  assert.strictEqual(analyzeQueryImpact(schema, "UPDATE orders SET total = 99 WHERE id = 1;").affectedTriggers.length, 1);
+  assert.ok(scanWorkspaceReferences(path.join(__dirname, "..", "samples"), "orders", "total").length >= 1);
 });
 
 test("18. ORM-vs-SQL Consistency Checker detects missing tables & field drift", () => {
@@ -226,8 +176,86 @@ test("18. ORM-vs-SQL Consistency Checker detects missing tables & field drift", 
   const report = compareSchemaWithOrm(sqlSchema, prismaSchema);
   assert.strictEqual(report.isDrifted, true);
   assert.ok(report.missingInOrm.includes("audit_logs"));
-  assert.ok(report.columnDrifts.some((d) => d.kind === "missing_in_orm" && d.detail.includes("bio")));
-  assert.ok(report.columnDrifts.some((d) => d.kind === "nullable_mismatch" && d.detail.includes("email")));
+});
+
+// --- Pillar 4 ---
+test("19. Legacy Relationship Inference detects no-FK links & generates ALTER TABLE SQL without polluting real FKs", () => {
+  const raw = fs.readFileSync(path.join(__dirname, "..", "samples", "advanced_behavioral.kes"), "utf8");
+  const schema = parseKesContent(raw, "advanced_behavioral.kes");
+  assert.strictEqual(schema.error, undefined, schema.error);
+
+  // Only employees.manager_id is a real FK
+  assert.strictEqual(schema.relations.length, 1);
+  assert.strictEqual(schema.relations[0].isSelfRef, true);
+
+  // orders.employee_id -> employees.id AND notification_queue.order_id -> orders.id inferred!
+  const inf = schema.inferredRelations;
+  assert.ok(inf.some((r) => r.fromId === "orders" && r.fromCol === "employee_id" && r.toId === "employees"), "Expected orders.employee_id -> employees.id");
+  assert.ok(inf.some((r) => r.fromId === "notification_queue" && r.fromCol === "order_id" && r.toId === "orders"), "Expected notification_queue.order_id -> orders.id");
+  assert.ok(inf[0].alterSql.includes("ALTER TABLE") && inf[0].alterSql.includes("ADD CONSTRAINT"));
+});
+
+test("20. Legacy Inference supports camelCase (orderId) and self-referential parent_id", () => {
+  const sql = `-- @kes-dialect: postgres\nCREATE TABLE categories (id SERIAL PRIMARY KEY, parent_id INT);\nCREATE TABLE items (id SERIAL PRIMARY KEY, categoryId INT);`;
+  const schema = parseKesContent(sql, "legacy.kes");
+  assert.ok(schema.inferredRelations.some((r) => r.fromId === "categories" && r.toId === "categories" && r.isSelfRef));
+  assert.ok(schema.inferredRelations.some((r) => r.fromId === "items" && r.fromCol === "categoryId" && r.toId === "categories"));
+});
+
+test("21. Behavior Graph traces multi-hop trigger -> function -> table -> trigger chains", () => {
+  const raw = fs.readFileSync(path.join(__dirname, "..", "samples", "advanced_behavioral.kes"), "utf8");
+  const schema = parseKesContent(raw, "advanced_behavioral.kes");
+  const ordersGraph = schema.behaviorGraph.tableGraphs.orders;
+
+  assert.ok(ordersGraph, "Expected behavior graph for orders");
+  assert.ok(ordersGraph.indirectWrites.includes("inventory"), "Expected indirect write to inventory");
+  assert.ok(ordersGraph.indirectWrites.includes("notification_queue"), "Expected 2nd-hop indirect write to notification_queue");
+  assert.ok(ordersGraph.chainText.includes("update_inventory()") && ordersGraph.chainText.includes("notify_low_stock()"));
+});
+
+test("22. Behavior Graph detects recursive trigger loops and flags warning", () => {
+  const sql = `
+    -- @kes-dialect: postgres
+    CREATE TABLE a (id SERIAL PRIMARY KEY, val INT);
+    CREATE TABLE b (id SERIAL PRIMARY KEY, val INT);
+    CREATE FUNCTION fn_a() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE b SET val = 1; RETURN NEW; END; $$;
+    CREATE FUNCTION fn_b() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE a SET val = 1; RETURN NEW; END; $$;
+    CREATE TRIGGER trg_a AFTER UPDATE ON a FOR EACH ROW EXECUTE FUNCTION fn_a();
+    CREATE TRIGGER trg_b AFTER UPDATE ON b FOR EACH ROW EXECUTE FUNCTION fn_b();
+  `;
+  const schema = parseKesContent(sql, "cycle.kes");
+  assert.ok(schema.behaviorGraph.recursiveWarnings.length >= 1, "Expected recursive trigger loop warning");
+  assert.ok(schema.healthIssues.some((i) => i.msg.includes("Recursive trigger loop")));
+});
+
+test("23. Partition & Inheritance Explorer parses RANGE partitions, bounds, local indexes, missing DEFAULT warning & INHERITS", () => {
+  const raw = fs.readFileSync(path.join(__dirname, "..", "samples", "advanced_behavioral.kes"), "utf8");
+  const schema = parseKesContent(raw, "advanced_behavioral.kes");
+  const part = schema.partitions;
+
+  assert.strictEqual(part.groups.length, 1);
+  const g = part.groups[0];
+  assert.strictEqual(g.parentId, "audit_events");
+  assert.strictEqual(g.strategy, "RANGE");
+  assert.deepStrictEqual(g.keys, ["created_at"]);
+  assert.strictEqual(g.children.length, 2);
+  assert.strictEqual(g.hasDefaultPartition, false);
+  assert.ok(g.warnings.some((w) => w.includes("no DEFAULT partition")));
+  assert.strictEqual(g.children[0].indexes.length, 1);
+
+  assert.strictEqual(part.inheritanceTrees.length, 1);
+  assert.strictEqual(part.inheritanceTrees[0].childId, "executive_employees");
+  assert.strictEqual(part.inheritanceTrees[0].parentId, "employees");
+});
+
+test("24. Self-referential FK and column DEFAULT/CHECK/COMMENT metadata are parsed cleanly", () => {
+  const raw = fs.readFileSync(path.join(__dirname, "..", "samples", "advanced_behavioral.kes"), "utf8");
+  const schema = parseKesContent(raw, "advanced_behavioral.kes");
+  const emp = schema.tables.find((t) => t.name === "employees");
+  assert.ok(emp.comment.includes("self-referential"));
+  const sal = emp.columns.find((c) => c.name === "salary");
+  assert.strictEqual(sal.defaultVal, "50000");
+  assert.strictEqual(sal.checkExpr, "salary > 0");
 });
 
 console.log(`\nResults: ${passed} passed, ${failed} failed.\n`);

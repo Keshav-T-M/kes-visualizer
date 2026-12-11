@@ -1,0 +1,75 @@
+-- @kes-dialect: postgres
+-- 1. Self-referential FK + DEFAULT + CHECK + COMMENT
+CREATE TABLE public.employees (
+    id SERIAL PRIMARY KEY,
+    full_name VARCHAR(120) NOT NULL,
+    manager_id INT REFERENCES public.employees(id),
+    salary NUMERIC(10, 2) NOT NULL DEFAULT 50000 CHECK (salary > 0)
+);
+
+COMMENT ON TABLE public.employees IS 'Company staff hierarchy with self-referential manager link';
+COMMENT ON COLUMN public.employees.manager_id IS 'Points to supervisor inside employees';
+
+-- 2. Legacy no-FK tables (use "Infer" toggle to reveal dashed purple virtual links!)
+CREATE TABLE public.orders (
+    id SERIAL PRIMARY KEY,
+    employee_id INT NOT NULL,
+    total NUMERIC(10, 2) NOT NULL DEFAULT 0 CHECK (total >= 0),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE public.inventory (
+    id SERIAL PRIMARY KEY,
+    sku VARCHAR(80) NOT NULL UNIQUE,
+    stock_qty INT NOT NULL DEFAULT 0 CHECK (stock_qty >= 0)
+);
+
+CREATE TABLE public.notification_queue (
+    id SERIAL PRIMARY KEY,
+    order_id INT NOT NULL,
+    message TEXT NOT NULL
+);
+
+-- 3. Multi-hop Trigger & Function Behavior Graph
+CREATE OR REPLACE FUNCTION public.update_inventory() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE public.inventory SET stock_qty = stock_qty - 1 WHERE id = NEW.id;
+    RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.notify_low_stock() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO public.notification_queue (order_id, message) VALUES (NEW.id, 'Low stock alert');
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_orders_inventory
+AFTER INSERT ON public.orders
+FOR EACH ROW EXECUTE FUNCTION public.update_inventory();
+
+CREATE TRIGGER trg_inventory_alert
+AFTER UPDATE ON public.inventory
+FOR EACH ROW EXECUTE FUNCTION public.notify_low_stock();
+
+-- 4. Declarative Partitioned Table (missing DEFAULT partition -> flagged in Explorer & Health!)
+CREATE TABLE public.audit_events (
+    id BIGINT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL,
+    payload JSONB NOT NULL,
+    PRIMARY KEY (id, created_at)
+) PARTITION BY RANGE (created_at);
+
+CREATE TABLE public.audit_events_2026_q1 PARTITION OF public.audit_events
+    FOR VALUES FROM ('2026-01-01') TO ('2026-04-01');
+
+CREATE TABLE public.audit_events_2026_q2 PARTITION OF public.audit_events
+    FOR VALUES FROM ('2026-04-01') TO ('2026-07-01');
+
+CREATE INDEX idx_audit_q1_created ON public.audit_events_2026_q1 (created_at);
+
+-- 5. Classic PostgreSQL Table Inheritance
+CREATE TABLE public.executive_employees (
+    equity_percent NUMERIC(5, 2) DEFAULT 0.5
+) INHERITS (public.employees);

@@ -9,6 +9,9 @@ const {
 } = require("./layout");
 const { auditSchema } = require("./auditor");
 const { listAvailableRoles } = require("./security");
+const { inferLegacyRelations } = require("./inference");
+const { buildBehaviorGraph } = require("./behavior");
+const { buildPartitionInfo } = require("./partitions");
 
 const ALL_DIALECTS = new Set([
   ...Object.keys(SQL_DIALECT_META),
@@ -159,6 +162,7 @@ function parseKesContent(rawText, fileName, options = {}) {
     tableComments = new Map(),
     columnComments = new Map(),
     triggers = [],
+    partitionChildren = [],
     securityModel = { policies: [], privileges: [], defaultPrivileges: [], roleGrants: [], rolesMeta: {}, functions: [] }
   } = result;
 
@@ -199,6 +203,9 @@ function parseKesContent(rawText, fileName, options = {}) {
       schema: t.schema || defaultSchema,
       name: t.name,
       comment: tableComments.get(idLower) || tableComments.get(t.name.toLowerCase()) || "",
+      checks: t.checks || [],
+      partitioning: t.partitioning || null,
+      inherits: t.inherits || [],
       isView: Boolean(t.isView),
       securityInvoker: Boolean(t.securityInvoker),
       rlsEnabled: rlsTables.has(idLower) || rlsTables.has(t.name.toLowerCase()),
@@ -259,7 +266,35 @@ function parseKesContent(rawText, fileName, options = {}) {
       }
     }
 
-    relations.push({ fromId, fromCol: r.fromCol, toId, toCol: r.toCol, onDelete: r.onDelete || "", cardinality, broken });
+    relations.push({
+      fromId,
+      fromCol: r.fromCol,
+      toId,
+      toCol: r.toCol,
+      onDelete: r.onDelete || "",
+      cardinality,
+      isSelfRef: fromId === toId,
+      broken
+    });
+  }
+
+  const tablesArr = Array.from(tablesMap.values());
+
+  // Pillar 4 Engines
+  const inferredRelations = inferLegacyRelations(tablesArr, relations);
+  const behaviorGraph = buildBehaviorGraph(tablesArr, triggers, securityModel.functions || []);
+  const partitions = buildPartitionInfo(tablesArr, partitionChildren, indexes);
+
+  // Feed partition & recursive trigger warnings into Health Auditor
+  for (const pw of partitions.partitionWarnings) initialIssues.push(pw);
+  for (const rw of behaviorGraph.recursiveWarnings) {
+    initialIssues.push({
+      severity: "warn",
+      category: "behavior",
+      table: behaviorGraph.tablesWithTriggers[0] || "",
+      msg: rw,
+      fixSql: ""
+    });
   }
 
   const { healthScore, healthIssues } = auditSchema({
@@ -273,7 +308,7 @@ function parseKesContent(rawText, fileName, options = {}) {
     initialIssues
   });
 
-  const schemas = Array.from(new Set(Array.from(tablesMap.values()).map((t) => t.schema)));
+  const schemas = Array.from(new Set(tablesArr.map((t) => t.schema)));
 
   return {
     file: fileName,
@@ -285,10 +320,13 @@ function parseKesContent(rawText, fileName, options = {}) {
     sidecarActive: Boolean(options.sidecarActive),
     diagnostics: [...extraDiagnostics, ...diagnostics],
     schemas,
-    tables: Array.from(tablesMap.values()),
+    tables: tablesArr,
     relations,
+    inferredRelations,
     indexes,
     triggers,
+    behaviorGraph,
+    partitions,
     enums: Array.from(enums.values()),
     availableRoles: listAvailableRoles(securityModel),
     securityModel,
