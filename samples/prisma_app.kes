@@ -1,0 +1,19 @@
+// @kes-dialect: prisma
+enum Role {
+  ADMIN
+  MEMBER
+}
+
+model Team {
+  id    Int    @id
+  name  String @unique
+  users User[]
+}
+
+model User {
+  id     Int    @id
+  email  String @unique
+  role   Role
+  teamId Int
+  team   Team   @relation(fields: [teamId], references: [id], onDelete: Cascade)
+}

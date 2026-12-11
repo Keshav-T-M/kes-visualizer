@@ -1,0 +1,5 @@
+-- @kes-dialect: postgres
+CREATE TABLE logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message TEXT
+);

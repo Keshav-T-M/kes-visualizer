@@ -1,0 +1,105 @@
+{
+  "name": "kes-schema-visualizer",
+  "displayName": "KES Schema Visualizer",
+  "description": "SQL-first database engineering workbench & ERD visualizer for .kes, SQL, and ORM schemas",
+  "version": "0.3.0",
+  "publisher": "keshav-local",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Visualization",
+    "Programming Languages"
+  ],
+  "main": "./extension.js",
+  "scripts": {
+    "test": "node tests/run-tests.js"
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "kes",
+        "aliases": ["KES Schema", "kes"],
+        "extensions": [".kes"]
+      }
+    ],
+    "grammars": [
+      {
+        "language": "kes",
+        "scopeName": "source.kes",
+        "path": "./syntaxes/kes.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "kes",
+        "path": "./syntaxes/kes.code-snippets"
+      }
+    ],
+    "customEditors": [
+      {
+        "viewType": "kes.schemaViewer",
+        "displayName": "KES Schema Visualizer",
+        "selector": [
+          {
+            "filenamePattern": "*.kes"
+          }
+        ],
+        "priority": "default"
+      }
+    ],
+    "commands": [
+      {
+        "command": "kes.openInVisualizer",
+        "title": "KES: Open Current SQL / ORM in Visualizer"
+      },
+      {
+        "command": "kes.openReadOnly",
+        "title": "KES: Open SQL / ORM as Read-Only Diagram"
+      },
+      {
+        "command": "kes.convertToKes",
+        "title": "KES: Convert Current File to Native .kes"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "kes.openInVisualizer",
+          "when": "resourceExtname =~ /^\\.(sql|prisma|ts|py|kes)$/",
+          "group": "navigation"
+        },
+        {
+          "command": "kes.openReadOnly",
+          "when": "resourceExtname =~ /^\\.(sql|prisma|ts|py|kes)$/",
+          "group": "navigation"
+        },
+        {
+          "command": "kes.convertToKes",
+          "when": "resourceExtname =~ /^\\.(sql|prisma|ts|py)$/",
+          "group": "navigation"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "kes.openInVisualizer",
+          "when": "resourceExtname =~ /^\\.(sql|prisma|ts|py|kes)$/",
+          "group": "navigation"
+        },
+        {
+          "command": "kes.openReadOnly",
+          "when": "resourceExtname =~ /^\\.(sql|prisma|ts|py|kes)$/",
+          "group": "navigation"
+        },
+        {
+          "command": "kes.convertToKes",
+          "when": "resourceExtname =~ /^\\.(sql|prisma|ts|py)$/",
+          "group": "navigation"
+        }
+      ]
+    }
+  },
+  "dependencies": {
+    "node-sql-parser": "^5.3.0"
+  }
+}

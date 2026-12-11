@@ -1,0 +1,66 @@
+{
+  "scopeName": "source.kes",
+  "name": "KES Schema",
+  "patterns": [
+    { "include": "#kesDirectives" },
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#numbers" }
+  ],
+  "repository": {
+    "kesDirectives": {
+      "patterns": [
+        {
+          "match": "^((?:--|//|#)\\s*)(@kes-dialect|@kes-layout)(\\s*:\\s*)(.*)$",
+          "captures": {
+            "1": { "name": "comment.line.kes" },
+            "2": { "name": "keyword.control.directive.kes" },
+            "3": { "name": "punctuation.separator.kes" },
+            "4": { "name": "string.unquoted.directive.kes" }
+          }
+        }
+      ]
+    },
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.double-dash.kes", "match": "--.*$" },
+        { "name": "comment.line.double-slash.kes", "match": "//.*$" },
+        { "name": "comment.line.number-sign.kes", "match": "#.*$" },
+        { "name": "comment.block.kes", "begin": "/\\*", "end": "\\*/" }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        { "name": "string.quoted.single.kes", "begin": "'", "end": "'", "patterns": [{ "name": "constant.character.escape.kes", "match": "\\\\." }] },
+        { "name": "string.quoted.double.kes", "begin": "\"", "end": "\"", "patterns": [{ "name": "constant.character.escape.kes", "match": "\\\\." }] }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.other.ddl.kes",
+          "match": "(?i)\\b(CREATE|ALTER|DROP|TABLE|VIEW|MATERIALIZED|INDEX|UNIQUE|TYPE|ENUM|SCHEMA|POLICY|TRIGGER|FUNCTION|PRIMARY|KEY|FOREIGN|REFERENCES|CONSTRAINT|NOT|NULL|DEFAULT|CHECK|ON|DELETE|UPDATE|CASCADE|RESTRICT|SET|NO|ACTION|ENABLE|ROW|LEVEL|SECURITY|FOR|SELECT|INSERT|USING|WITH|IF|EXISTS|ONLY|ADD|COLUMN|ENGINE|AUTO_INCREMENT|AUTOINCREMENT|IDENTITY|GENERATED|ALWAYS|AS|FROM|WHERE|JOIN|INNER|LEFT|RIGHT|ORDER|BY|GROUP|LIMIT|OFFSET|BEGIN|COMMIT|model|enum|export|const|class)\\b"
+        },
+        {
+          "name": "entity.name.function.orm.kes",
+          "match": "\\b(pgTable|mysqlTable|sqliteTable|Column|mapped_column|ForeignKey|@id|@unique|@relation|@@id|@@index|@@unique)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.type.kes",
+          "match": "(?i)\\b(SERIAL|BIGSERIAL|SMALLSERIAL|INT|INTEGER|BIGINT|SMALLINT|TINYINT|NUMERIC|DECIMAL|FLOAT|DOUBLE|REAL|VARCHAR|NVARCHAR|VARCHAR2|CHAR|TEXT|BOOLEAN|BOOL|BIT|UUID|JSON|JSONB|DATE|TIME|TIMESTAMP|TIMESTAMPTZ|DATETIME|DATETIME2|BYTEA|BLOB|String|Int|Boolean|DateTime|Float|Decimal|Json)\\b"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        { "name": "constant.numeric.kes", "match": "\\b\\d+(?:\\.\\d+)?\\b" }
+      ]
+    }
+  }
+}

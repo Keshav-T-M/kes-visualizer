@@ -1,0 +1,12 @@
+-- @kes-dialect: mysql
+CREATE TABLE departments (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(100) NOT NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE employees (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    dept_id INT NOT NULL,
+    full_name VARCHAR(150) NOT NULL,
+    FOREIGN KEY (dept_id) REFERENCES departments(id)
+) ENGINE=InnoDB;

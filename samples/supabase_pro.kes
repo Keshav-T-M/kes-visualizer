@@ -1,0 +1,43 @@
+-- @kes-dialect: postgres
+CREATE TYPE order_status AS ENUM ('pending', 'paid', 'shipped', 'cancelled');
+
+CREATE TABLE auth.users (
+    id UUID PRIMARY KEY,
+    email VARCHAR(255) NOT NULL UNIQUE,
+    created_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE public.profiles (
+    id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+    username VARCHAR(60) NOT NULL UNIQUE,
+    avatar_url TEXT
+);
+
+CREATE TABLE public.orders (
+    id SERIAL PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    status order_status NOT NULL,
+    total NUMERIC(10, 2) NOT NULL
+);
+
+CREATE TABLE public.order_items (
+    id SERIAL PRIMARY KEY,
+    order_id INT NOT NULL REFERENCES public.orders(id) ON DELETE CASCADE,
+    sku VARCHAR(80) NOT NULL,
+    qty INT NOT NULL
+);
+
+CREATE TABLE storage.objects (
+    id UUID PRIMARY KEY,
+    owner_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+    bucket_name VARCHAR(100) NOT NULL
+);
+
+CREATE INDEX idx_orders_user_id ON public.orders (user_id);
+
+ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "Users see own orders" ON public.orders FOR SELECT USING (true);
+
+CREATE VIEW public.active_orders_view AS
+SELECT id, user_id, status, total FROM public.orders;

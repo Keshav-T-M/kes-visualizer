@@ -1,0 +1,44 @@
+{
+  "KES PostgreSQL Header": {
+    "prefix": "kes-pg",
+    "body": [
+      "-- @kes-dialect: postgres",
+      "CREATE TABLE ${1:users} (",
+      "    id SERIAL PRIMARY KEY,",
+      "    email VARCHAR(255) NOT NULL UNIQUE,",
+      "    created_at TIMESTAMPTZ NOT NULL",
+      ");"
+    ],
+    "description": "Start a new PostgreSQL .kes schema"
+  },
+  "KES MySQL Header": {
+    "prefix": "kes-mysql",
+    "body": [
+      "-- @kes-dialect: mysql",
+      "CREATE TABLE ${1:users} (",
+      "    id INT AUTO_INCREMENT PRIMARY KEY,",
+      "    email VARCHAR(255) NOT NULL UNIQUE",
+      ") ENGINE=InnoDB;"
+    ],
+    "description": "Start a new MySQL .kes schema"
+  },
+  "KES SQLite Header": {
+    "prefix": "kes-sqlite",
+    "body": [
+      "-- @kes-dialect: sqlite",
+      "CREATE TABLE ${1:items} (",
+      "    id INTEGER PRIMARY KEY AUTOINCREMENT,",
+      "    name TEXT NOT NULL",
+      ");"
+    ],
+    "description": "Start a new SQLite .kes schema"
+  },
+  "KES Enable RLS + Policy": {
+    "prefix": "kes-rls",
+    "body": [
+      "ALTER TABLE ${1:public.orders} ENABLE ROW LEVEL SECURITY;",
+      "CREATE POLICY \"${2:Users read own rows}\" ON ${1:public.orders} FOR SELECT TO authenticated USING (${3:auth.uid() = user_id});"
+    ],
+    "description": "Enable PostgreSQL / Supabase Row-Level Security with a policy"
+  }
+}

@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+
+# VS Code Extension Packages & Test Artifacts
+*.vsix
+.vscode-test/
+out/
+dist/
+
+# Logs & Temp Files
+*.log
+npm-debug.log*
+.cache/
+
+# Secrets & Environment Variables
+.env
+.env.*
+
+# Personal VS Code Settings (keep launch.json for contributors)
+.vscode/settings.json
+
+# OS Junk Files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local Test Exports & Generated Sidecars inside samples/
+samples/*.svg
+samples/*.png
+samples/*.mmd
+samples/*.pdf
+samples/*.kes.json

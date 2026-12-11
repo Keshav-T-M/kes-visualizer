@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; style-src {{CSP_SOURCE}} 'unsafe-inline'; script-src 'nonce-{{NONCE}}'; img-src data: {{CSP_SOURCE}};"
+  />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KES Schema Visualizer</title>
+  <link rel="stylesheet" href="{{STYLE_URI}}" />
+  <link rel="stylesheet" href="{{PILLAR1_CSS_URI}}" />
+</head>
+<body>
+  <header class="toolbar">
+    <div class="toolbar-left">
+      <span class="logo">.kes</span>
+      <strong id="fileTitle">Loading...</strong>
+      <span id="dialectBadge" class="badge">...</span>
+      <span id="stats" class="stats"></span>
+    </div>
+
+    <div class="toolbar-right">
+      <input id="searchInput" type="search" placeholder="Find table..." title="Jump to table (Ctrl+F)" />
+
+      <div class="btn-group">
+        <button id="btnZoomOut" type="button" title="Zoom Out">−</button>
+        <button id="btnZoomReset" type="button" title="Reset Zoom">100%</button>
+        <button id="btnZoomIn" type="button" title="Zoom In">+</button>
+        <button id="btnFit" type="button" title="Fit All Tables">Fit</button>
+      </div>
+
+      <select id="alignSelect" title="Align Unlocked Tables">
+        <option value="">Align...</option>
+        <option value="schema">Group by Schema</option>
+        <option value="grid">Grid Layout</option>
+        <option value="row">Horizontal Row</option>
+        <option value="column">Vertical Stack</option>
+        <option value="top">Align Top Edges</option>
+        <option value="left">Align Left Edges</option>
+      </select>
+
+      <button id="btnSnap" type="button" class="toggle-btn" title="Snap to 20px grid">Snap</button>
+      <button id="btnLockAll" type="button" class="toggle-btn" title="Lock/unlock all tables">🔓</button>
+      <button id="btnFocus" type="button" class="toggle-btn" title="Isolate selected table & neighbors">Focus</button>
+      <button id="btnOrphans" type="button" class="toggle-btn" title="Highlight disconnected orphan tables">Orphans</button>
+
+      <select id="rlsRoleSelect" title="Simulate Supabase / Postgres RLS Role Access">
+        <option value="">RLS Sim: Off</option>
+        <option value="anon">RLS: anon</option>
+        <option value="authenticated">RLS: authenticated</option>
+        <option value="service_role">RLS: service_role</option>
+      </select>
+
+      <button id="btnQueryStudio" type="button" class="accent-btn" title="Fast Query Studio, CRUD, Seed, AI Context & Dialect Converter">⚡ Queries</button>
+      <button id="btnJoinMode" type="button" class="toggle-btn" title="Click 2 tables on canvas for instant JOIN">JOIN</button>
+      <button id="btnAddTable" type="button" title="Visually add a new table into .kes">+ Table</button>
+      <button id="btnAddNote" type="button" title="Add draggable sticky note">+ Note</button>
+      <button id="btnImportDb" type="button" title="Zero-credential Smart DB Import">Import DB</button>
+
+      <button id="btnHealth" type="button" class="toggle-btn" title="Schema Health Auditor">Health: --</button>
+      <button id="btnGitDiff" type="button" class="toggle-btn" title="Compare against Git HEAD + Migration SQL">Git Diff</button>
+      <button id="btnSaveLayout" type="button" title="Save positions, locks, colors & notes into .kes">Save Layout</button>
+
+      <select id="exportSelect" title="Export Diagram">
+        <option value="">Export...</option>
+        <option value="svg">Pure SVG (Figma-ready)</option>
+        <option value="png">High-Res PNG (2x)</option>
+        <option value="pdf">Print / Save PDF</option>
+        <option value="mermaid-copy">Copy Mermaid ERD</option>
+        <option value="mermaid-file">Save Mermaid (.mmd)</option>
+      </select>
+
+      <button id="btnEditSql" type="button" class="primary">Edit SQL</button>
+    </div>
+  </header>
+
+  <div id="modeBanner" class="mode-banner hidden">
+    <span id="modeBannerText"></span>
+    <div class="banner-actions">
+      <button id="btnOpenMigration" type="button" class="hidden">View Migration SQL & Risks</button>
+      <button id="btnClearMode" type="button">Clear</button>
+    </div>
+  </div>
+
+  <main id="viewport">
+    <div id="world">
+      <div id="schemaLayer"></div>
+      <svg id="edgeLayer"></svg>
+      <div id="nodeLayer"></div>
+      <div id="noteLayer"></div>
+      <svg id="labelLayer"></svg>
+    </div>
+
+    <aside id="healthPanel" class="side-panel hidden">
+      <div class="panel-header">
+        <strong>Schema Health Auditor</strong>
+        <button id="btnCloseHealth" type="button">✕</button>
+      </div>
+      <div id="healthList" class="panel-body"></div>
+    </aside>
+
+    <div id="queryModal" class="modal hidden">
+      <div class="modal-card modal-wide">
+        <div class="panel-header">
+          <strong>⚡ Fast Query & Code Studio</strong>
+          <button id="btnCloseQuery" type="button">✕</button>
+        </div>
+        <div class="tabs">
+          <button class="tab-btn active" data-tab="picker">Visual Query Builder</button>
+          <button class="tab-btn" data-tab="crud">Table CRUD & Models</button>
+          <button class="tab-btn" data-tab="seed">Seed & Safe Delete</button>
+          <button class="tab-btn" data-tab="ai">AI Agent Context</button>
+          <button class="tab-btn" data-tab="convert">Convert Dialect</button>
+        </div>
+
+        <div id="tab-picker" class="tab-pane">
+          <div class="picker-layout">
+            <div id="pickerTree" class="picker-tree"></div>
+            <div class="picker-right">
+              <div class="form-row">
+                <select id="pickerJoinType">
+                  <option value="INNER JOIN">INNER JOIN</option>
+                  <option value="LEFT JOIN">LEFT JOIN</option>
+                </select>
+                <input id="pickerWhere" placeholder="WHERE (e.g. o.total > 100)" />
+                <input id="pickerOrder" placeholder="ORDER BY (e.g. o.id DESC)" />
+                <input id="pickerLimit" type="number" placeholder="LIMIT" style="width:76px" />
+              </div>
+              <pre id="pickerOutput"></pre>
+              <div class="modal-actions">
+                <button id="btnClearPicker" type="button">Uncheck All</button>
+                <button id="btnCopyPicker" type="button" class="primary">Copy SQL</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="tab-crud" class="tab-pane hidden">
+          <div class="form-row">
+            <label>Table:</label>
+            <select id="crudTableSelect"></select>
+            <label>Output:</label>
+            <select id="crudFormatSelect">
+              <option value="sql">SQL CRUD (Parameterized)</option>
+              <option value="ts">TypeScript Interface</option>
+              <option value="py">Python Pydantic Model</option>
+              <option value="zod">Zod Validation Schema</option>
+            </select>
+          </div>
+          <pre id="crudOutput"></pre>
+          <div class="modal-actions">
+            <button id="btnCopyCrud" type="button" class="primary">Copy Output</button>
+          </div>
+        </div>
+
+        <div id="tab-seed" class="tab-pane hidden">
+          <div class="form-row">
+            <button id="btnGenSeed" type="button" class="toggle-btn active">Topological Seed (Parents → Children)</button>
+            <button id="btnGenDelete" type="button" class="toggle-btn">Safe Delete Order (Children → Parents)</button>
+            <label>Rows/table:</label>
+            <input id="seedRowCount" type="number" min="1" max="10" value="2" style="width:60px" />
+          </div>
+          <pre id="seedOutput"></pre>
+          <div class="modal-actions">
+            <button id="btnCopySeed" type="button" class="primary">Copy SQL</button>
+          </div>
+        </div>
+
+        <div id="tab-ai" class="tab-pane hidden">
+          <p class="hint">Token-efficient schema summary designed for pasting into AI coding agents without hallucinations.</p>
+          <pre id="aiOutput"></pre>
+          <div class="modal-actions">
+            <button id="btnCopyAi" type="button" class="primary">Copy AI Context</button>
+          </div>
+        </div>
+
+        <div id="tab-convert" class="tab-pane hidden">
+          <div class="form-row">
+            <label>Target Dialect:</label>
+            <select id="convertTargetSelect">
+              <option value="postgres">PostgreSQL</option>
+              <option value="mysql">MySQL</option>
+              <option value="sqlite">SQLite</option>
+              <option value="tsql">SQL Server (T-SQL)</option>
+            </select>
+          </div>
+          <div id="convertNotes" class="hint-list"></div>
+          <pre id="convertOutput"></pre>
+          <div class="modal-actions">
+            <button id="btnCopyConvert" type="button">Copy Converted SQL</button>
+            <button id="btnSaveConvertKes" type="button" class="primary">Save as New .kes</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="importModal" class="modal hidden">
+      <div class="modal-card modal-wide">
+        <div class="panel-header">
+          <strong>Zero-Credential Smart DB Import</strong>
+          <button id="btnCloseImport" type="button">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="form-row">
+            <label>1. Pick your DB:</label>
+            <select id="importDialectSelect">
+              <option value="postgres">PostgreSQL / Supabase</option>
+              <option value="mysql">MySQL / MariaDB</option>
+              <option value="tsql">SQL Server (T-SQL)</option>
+              <option value="sqlite">SQLite</option>
+            </select>
+            <button id="btnCopyImportQuery" type="button">Copy Read-Only Query</button>
+          </div>
+          <pre id="importQueryPreview" class="compact-pre"></pre>
+          <label class="field-lbl">2. Paste JSON (or SQLite DDL) result here:</label>
+          <textarea id="importResultInput" rows="6" placeholder="Paste JSON output from your database here..."></textarea>
+        </div>
+        <div class="modal-actions">
+          <button id="btnImportReplace" type="button">Replace Current .kes</button>
+          <button id="btnImportNewFile" type="button" class="primary">Save as New .kes</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="addModal" class="modal hidden">
+      <div class="modal-card">
+        <div class="panel-header">
+          <strong id="addModalTitle">Add Table</strong>
+          <button id="btnCloseAdd" type="button">✕</button>
+        </div>
+        <div id="addModalBody" class="modal-body"></div>
+        <div class="modal-actions">
+          <button id="btnConfirmAdd" type="button" class="primary">Apply to .kes</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="codeModal" class="modal hidden">
+      <div class="modal-card modal-wide">
+        <div class="panel-header">
+          <strong id="codeModalTitle">SQL Output</strong>
+          <button id="btnCloseCode" type="button">✕</button>
+        </div>
+        <div id="codeModalRisks" class="risk-box hidden"></div>
+        <pre id="codeModalBody"></pre>
+        <div class="modal-actions">
+          <button id="btnSaveCodeSql" type="button" class="hidden">Save .sql</button>
+          <button id="btnCopyCodeModal" type="button" class="primary">Copy SQL</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="minimapWrap" title="Click to navigate">
+      <canvas id="minimap" width="190" height="125"></canvas>
+    </div>
+
+    <div id="toast" class="toast hidden"></div>
+    <div id="errorOverlay" class="error-overlay hidden"></div>
+  </main>
+
+  <script nonce="{{NONCE}}" src="{{GEN_URI}}"></script>
+  <script nonce="{{NONCE}}" src="{{SCRIPT_URI}}"></script>
+  <script nonce="{{NONCE}}" src="{{PILLAR1_JS_URI}}"></script>
+</body>
+</html>

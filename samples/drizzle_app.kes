@@ -1,0 +1,11 @@
+// @kes-dialect: drizzle
+export const organizations = pgTable('organizations', {
+  id: serial('id').primaryKey(),
+  slug: varchar('slug').notNull().unique(),
+});
+
+export const projects = pgTable('projects', {
+  id: serial('id').primaryKey(),
+  orgId: integer('org_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+  title: text('title').notNull(),
+});
