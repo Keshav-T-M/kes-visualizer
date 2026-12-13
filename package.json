@@ -2,7 +2,7 @@
   "name": "kes-schema-visualizer",
   "displayName": "KES Schema Visualizer — SQL-First ERD & Database Engineering",
   "description": "SQL-first database engineering workbench & ERD visualizer for .kes, SQL, and ORM schemas with Effective Permission Analysis, TS Drift, MCP Server & CI CLI",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "publisher": "KeshavTM",
   "license": "SEE LICENSE IN LICENSE",
   "icon": "assets/icon.png",
@@ -57,8 +57,13 @@
     "languages": [
       {
         "id": "kes",
-        "aliases": ["KES Schema", "kes"],
-        "extensions": [".kes"]
+        "aliases": [
+          "KES Schema",
+          "kes"
+        ],
+        "extensions": [
+          ".kes"
+        ]
       }
     ],
     "grammars": [
